@@ -398,8 +398,17 @@ fn query_album_snapshot(
         0.0
     };
     let score = effective_points.map(|rating| {
-        ((rating as f64 * 0.5) + (ratio * 100.0) + (five_star_seconds as f64 / 60.0 * 0.3)) / 10.0
-            + loved_tracks as f64 * 100.0
+        let base = ((rating as f64 * 0.5)
+            + (ratio * 100.0)
+            + (five_star_seconds as f64 / 60.0 * 0.3))
+            / 10.0;
+        let loved = loved_tracks.max(0) as f64;
+        let loved_ratio = if total_tracks > 0 {
+            loved / total_tracks as f64
+        } else {
+            0.0
+        };
+        base + (loved_ratio * loved.ln_1p() * 30.0)
     });
     let completion = completion_kind(total_tracks, rated_tracks);
     Ok(AlbumSnapshot {
@@ -1054,7 +1063,8 @@ mod tests {
             query_album_snapshot(&connection, "complete", &HashMap::new(), &HashSet::new())
                 .expect("album snapshot");
         assert_eq!(snapshot.album.effective_rating, Some(4.5));
-        let expected = ((90.0 * 0.5) + (0.5 * 100.0) + (2.0 * 0.3)) / 10.0 + 100.0;
+        let expected = ((90.0 * 0.5) + (0.5 * 100.0) + (2.0 * 0.3)) / 10.0
+            + (1.0 / 2.0) * (1.0_f64).ln_1p() * 30.0;
         assert!((snapshot.album.album_score.expect("score") - expected).abs() < 0.001);
         drop(store);
         let _ = fs::remove_file(path);

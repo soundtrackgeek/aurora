@@ -258,7 +258,7 @@ describe("library presentation", () => {
     expect(projected.ratedTracks).toBe(3);
     expect(projected.lovedTracks).toBe(1);
     expect(projected.rating).toBeCloseTo(13 / 3);
-    expect(projected.albumScore).toBeCloseTo(105.5944, 4);
+    expect(projected.albumScore).toBeCloseTo(7.9049, 4);
   });
 
   it("leaves album metrics unchanged when the open track list is incomplete", () => {

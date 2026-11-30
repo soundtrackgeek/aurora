@@ -3,7 +3,7 @@ use crate::{
     catalog::ResolvedTrack,
     tag_model::{LoveState, TagValues},
 };
-use rusqlite::{Connection, OpenFlags, params};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use std::path::Path;
 
 pub(crate) fn validate_change(expected: &TagValues, desired: &TagValues) -> Result<(), String> {
@@ -91,7 +91,34 @@ fn apply(
     tx.execute("INSERT INTO affinity_album_totals SELECT album_id, COUNT(*), COUNT(normalized_rating), COALESCE(SUM(normalized_rating),0), SUM(CASE WHEN love='L' THEN 1 ELSE 0 END), COALESCE(SUM(time_seconds),0), COALESCE(SUM(CASE WHEN normalized_rating=100 THEN time_seconds ELSE 0 END),0) FROM tracks WHERE album_id=?1 GROUP BY album_id", [&album_id]).map_err(|e|e.to_string())?;
     tx.execute("UPDATE albums SET rated_tracks=t.rated, loved_tracks=t.loved, rating_completeness=CASE WHEN t.total>0 THEN t.rated*1.0/t.total ELSE 0 END, tmoe_seconds=t.five_star_seconds, ae_ratio=CASE WHEN t.seconds>0 THEN t.five_star_seconds/t.seconds ELSE 0 END, calculated_album_rating=CASE WHEN t.total=t.rated AND t.total>0 THEN round(t.rating_sum/t.total) ELSE NULL END FROM affinity_album_totals t WHERE albums.id=t.album_id", []).map_err(|e|e.to_string())?;
     tx.execute("UPDATE albums SET effective_album_rating=COALESCE(album_rating, calculated_album_rating) WHERE id=?1", [&album_id]).map_err(|e|e.to_string())?;
-    tx.execute("UPDATE albums SET album_score=CASE WHEN effective_album_rating IS NULL THEN NULL ELSE (effective_album_rating*0.5 + ae_ratio*100.0 + (tmoe_seconds/60.0)*0.3)/10.0 + loved_tracks*100.0 END WHERE id=?1", [&album_id]).map_err(|e|e.to_string())?;
+    let score_inputs: Option<(Option<f64>, f64, f64, i64, i64)> = tx
+        .query_row(
+            "SELECT a.effective_album_rating, a.ae_ratio, a.tmoe_seconds, t.total, t.loved
+             FROM albums a
+             JOIN affinity_album_totals t ON a.id = t.album_id
+             WHERE a.id = ?1",
+            [&album_id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
+        )
+        .optional()
+        .map_err(|e| e.to_string())?;
+    let album_score = score_inputs.and_then(|(rating, ae_ratio, tmoe_seconds, total, loved)| {
+        rating.map(|r| {
+            let base = ((r * 0.5) + (ae_ratio * 100.0) + ((tmoe_seconds / 60.0) * 0.3)) / 10.0;
+            let loved_f = loved.max(0) as f64;
+            let loved_bonus = if total > 0 {
+                (loved_f / total as f64) * loved_f.ln_1p() * 30.0
+            } else {
+                0.0
+            };
+            base + loved_bonus
+        })
+    });
+    tx.execute(
+        "UPDATE albums SET album_score=?1 WHERE id=?2",
+        params![album_score, &album_id],
+    )
+    .map_err(|e| e.to_string())?;
     tx.commit().map_err(|e| e.to_string())
 }
 
@@ -128,7 +155,9 @@ mod tests {
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
             )
             .unwrap();
-        assert_eq!(actual, (2, 1, 90.0, 110.59));
+        let expected_score = 10.59 + (1.0 / 2.0) * (1.0_f64).ln_1p() * 30.0;
+        assert_eq!((actual.0, actual.1, actual.2), (2, 1, 90.0));
+        assert!((actual.3 - expected_score).abs() < 1e-9);
         assert!(
             apply(
                 &mut db,

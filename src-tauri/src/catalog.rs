@@ -436,6 +436,7 @@ fn live_album_rating_projection_sql(refresh_files: bool) -> String {
               WHERE NOT ({missing_file})
             ), metrics AS (
               SELECT affected.album_id,
+                     COUNT(remaining.album_id) AS total_tracks,
                      AVG(CASE WHEN remaining.rating > 0 THEN remaining.rating END) AS rating,
                      COALESCE(SUM(remaining.loved), 0) AS loved_tracks,
                      COALESCE(SUM(remaining.seconds), 0) AS total_seconds,
@@ -446,12 +447,27 @@ fn live_album_rating_projection_sql(refresh_files: bool) -> String {
             )
             SELECT album_id, rating, loved_tracks, total_seconds,
                    ((rating * 0.5 + CASE WHEN total_seconds > 0 THEN five_star_seconds * 100.0 / total_seconds ELSE 0 END
-                     + five_star_seconds / 60.0 * 0.3) / 10.0) + loved_tracks * 100.0 AS album_score
+                     + five_star_seconds / 60.0 * 0.3) / 10.0)
+                     + CASE WHEN total_tracks > 0 THEN (loved_tracks * 1.0 / total_tracks) * LN(1.0 + loved_tracks) * 30.0 ELSE 0 END AS album_score
             FROM metrics;
             CREATE UNIQUE INDEX temp.aurora_live_album_metrics_id ON aurora_live_album_metrics(album_id);
             "#,
         track_rating = crate::ratings::TRACK_RATING_SQL,
     )
+}
+
+fn register_ln_function(connection: &Connection) -> Result<(), String> {
+    connection
+        .create_scalar_function(
+            "LN",
+            1,
+            rusqlite::functions::FunctionFlags::SQLITE_UTF8
+                | rusqlite::functions::FunctionFlags::SQLITE_DETERMINISTIC,
+            |ctx| Ok(ctx.get::<f64>(0)?.ln()),
+        )
+        .map_err(|error| {
+            format!("Could not register LN function for album score projection: {error}")
+        })
 }
 
 pub(crate) fn project_live_album_ratings(
@@ -468,6 +484,7 @@ pub(crate) fn project_live_album_ratings(
                 format!("Could not prepare Aurora's temporary album projection: {error}")
             })?;
     }
+    register_ln_function(connection)?;
     let projection = connection
         .execute_batch(crate::live_genres::SCHEMA)
         .and_then(|()| connection.execute_batch(&live_album_rating_projection_sql(refresh_files)));
@@ -3857,6 +3874,7 @@ mod tests {
              ANALYZE;",
         ).unwrap();
         db.execute_batch(crate::live_genres::SCHEMA).unwrap();
+        register_ln_function(&db).unwrap();
         for edited in [false, true] {
             if edited {
                 db.execute_batch("INSERT INTO aurora_state.tag_overlays VALUES ('one', 'Music', '1', 5, NULL, 'loved');").unwrap();
@@ -3914,6 +3932,7 @@ mod tests {
         )
         .unwrap();
         db.execute_batch(crate::live_genres::SCHEMA).unwrap();
+        register_ln_function(&db).unwrap();
         for genre in ["House", "  dRaMa  "] {
             db.execute(
                 "UPDATE tracks SET canonical_genre=? WHERE id=10001",

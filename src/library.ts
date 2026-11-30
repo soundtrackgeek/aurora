@@ -323,10 +323,12 @@ export function applyAlbumTrackMetricsProjection(
   const rating = ratedTracks > 0 ? ratingTotal / ratedTracks : null;
   const durationSeconds = Math.max(0, current.durationSeconds ?? measuredDurationSeconds);
   const fiveStarRatio = durationSeconds > 0 ? fiveStarSeconds / durationSeconds : 0;
+  const totalTracks = tracks.length;
+  const lovedBonus = totalTracks > 0 ? (lovedTracks / totalTracks) * Math.log1p(lovedTracks) * 30 : 0;
   const albumScore = rating === null
     ? null
     : (((rating * 20 * 0.5) + (fiveStarRatio * 100) + (fiveStarSeconds / 60 * 0.3)) / 10)
-      + lovedTracks * 100;
+      + lovedBonus;
 
   return {
     ...current,
@@ -601,7 +603,8 @@ function browserAlbumSummaryRows(): AlbumSummary[] {
     const durationSeconds = duration ?? 0;
     const fiveStarSeconds = tracks.reduce((total, track) => total + (track.rating === 5 ? track.durationSeconds ?? 0 : 0), 0);
     const lovedTracks = tracks.filter((track) => track.loved).length;
-    const albumScore = rating === null ? null : (((rating * 20 * .5) + (durationSeconds > 0 ? fiveStarSeconds / durationSeconds * 100 : 0) + (fiveStarSeconds / 60 * .3)) / 10) + lovedTracks * 100;
+    const lovedBonus = tracks.length > 0 ? (lovedTracks / tracks.length) * Math.log1p(lovedTracks) * 30 : 0;
+    const albumScore = rating === null ? null : (((rating * 20 * .5) + (durationSeconds > 0 ? fiveStarSeconds / durationSeconds * 100 : 0) + (fiveStarSeconds / 60 * .3)) / 10) + lovedBonus;
     return {
       id,
       title: tracks[0].album,

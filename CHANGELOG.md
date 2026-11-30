@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.83.2] - 2026-11-30
+
+### Changed
+
+- Updated Aurora's live, rolling, Ratings Studio, and remote-affinity **Album Score** calculations to match Music Library 0.222.0's density × log-volume formula: `((effective_album_rating * 0.5) + (ae_ratio * 100) + (tmoe_minutes * 0.3)) / 10 + (loved_tracks / total_tracks) * ln(1 + loved_tracks) * 30`.
+
 ## [0.83.1] - 2026-11-28
 
 ### Added

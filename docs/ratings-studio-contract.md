@@ -15,7 +15,7 @@ Aurora gives Ratings its own bounded, read-only catalog surface while preserving
 - A partially rated album may expose a clearly labelled provisional mean, but it is not counted in the album-rating constellation.
 - Album Score follows Music Library exactly:
 
-  `((effective album rating × 0.5) + (5-star-time ratio × 100) + (5-star minutes × 0.3)) ÷ 10 + (loved tracks × 100)`
+  `((effective album rating × 0.5) + (5-star-time ratio × 100) + (5-star minutes × 0.3)) ÷ 10 + (loved tracks ÷ total tracks) × ln(1 + loved tracks) × 30`
 
 - Album Score is unbounded and is shown as a numeric rank measure, never converted into stars.
 
