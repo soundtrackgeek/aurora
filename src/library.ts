@@ -1034,7 +1034,8 @@ function parseLibrarySearchNumberRange(
   if (parts.length === 1) {
     const number = parseBound(parts[0]);
     if (number === null) throw new Error(invalid);
-    if (field === "cr") return { numberFrom: 0, numberTo: number };
+    // Completeness is exact: cr:100 means 100%, cr:..85 or cr:0..85 means 0–85%.
+    if (field === "cr") return { numberFrom: number, numberTo: number };
     // A genre count is exact: genres:1 means one genre, not one or more.
     if (field === "genres") return { numberFrom: number, numberTo: number };
     if (number === 0) return { numberFrom: 0, numberTo: 0 };

@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.83.4] - 2026-11-30
+
+### Changed
+
+- `cr:` with a single percentage now matches that exact rating completeness (`cr:100` matches only 100% rated albums, `cr:85` only 85%). Use `cr:..85` or `cr:0..85` for 0–85%.
+
 ## [0.83.3] - 2026-11-30
 
 ### Fixed

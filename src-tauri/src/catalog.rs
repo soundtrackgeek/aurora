@@ -1711,7 +1711,8 @@ fn parse_search_number_range(
     let Some((raw_from, raw_to)) = value.split_once("..") else {
         let number = parse_search_number(value, field)?;
         return match field {
-            CatalogSearchField::Completeness => Ok((Some(0), Some(number))),
+            // Completeness is exact: cr:100 means 100%, cr:..85 or cr:0..85 means 0–85%.
+            CatalogSearchField::Completeness => Ok((Some(number), Some(number))),
             // A genre count is exact: genres:1 means one genre, not one or more.
             CatalogSearchField::GenreCount => Ok((Some(number), Some(number))),
             CatalogSearchField::Love | CatalogSearchField::Single if number == 0 => {
@@ -4234,9 +4235,33 @@ mod tests {
             CatalogSearchAlternative {
                 field: CatalogSearchField::Completeness,
                 matcher: CatalogSearchMatch::CompletenessRange {
-                    from: Some(0),
+                    from: Some(80),
                     to: Some(80),
                 },
+            }
+        );
+        let up_to = parse_catalog_search("cr:..85").expect("open completeness range");
+        assert_eq!(
+            up_to.groups[0].alternatives[0].matcher,
+            CatalogSearchMatch::CompletenessRange {
+                from: None,
+                to: Some(85),
+            }
+        );
+        let zero_to = parse_catalog_search("cr:0..85").expect("zero-based completeness range");
+        assert_eq!(
+            zero_to.groups[0].alternatives[0].matcher,
+            CatalogSearchMatch::CompletenessRange {
+                from: Some(0),
+                to: Some(85),
+            }
+        );
+        let full = parse_catalog_search("cr:100").expect("exact full completeness");
+        assert_eq!(
+            full.groups[0].alternatives[0].matcher,
+            CatalogSearchMatch::CompletenessRange {
+                from: Some(100),
+                to: Some(100),
             }
         );
         assert_eq!(

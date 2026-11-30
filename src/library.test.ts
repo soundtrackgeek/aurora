@@ -378,15 +378,23 @@ describe("library presentation", () => {
   });
 
   it("filters whole albums by Music Library completeness and Love", () => {
-    expect(filterTracks(albumMetricTracks, "cr=80", null).map((track) => track.albumId)).toEqual([
+    expect(filterTracks(albumMetricTracks, "cr=..80", null).map((track) => track.albumId)).toEqual([
       "metric-partial", "metric-partial", "metric-unrated",
     ]);
+    expect(filterTracks(albumMetricTracks, "cr:0..80", null)).toEqual(filterTracks(albumMetricTracks, "cr:..80", null));
+    expect(filterTracks(albumMetricTracks, "cr:50", null).map((track) => track.albumId)).toEqual([
+      "metric-partial", "metric-partial",
+    ]);
+    expect(filterTracks(albumMetricTracks, "cr:100", null).map((track) => track.albumId)).toEqual([
+      "metric-complete",
+    ]);
+    expect(filterTracks(albumMetricTracks, "cr:85", null)).toEqual([]);
     expect(filterTracks(albumMetricTracks, "love=1", null).map((track) => track.albumId)).toEqual([
       "metric-partial", "metric-partial",
     ]);
     expect(filterTracks(albumMetricTracks, "cr=50,love=1", null)).toEqual(albumMetricTracks.slice(0, 2));
     expect(filterTracks(albumMetricTracks, "love=0", null)).toEqual(albumMetricTracks.slice(2));
-    expect(filterTracks(albumMetricTracks, "cr:80", null)).toEqual(filterTracks(albumMetricTracks, "cr=80", null));
+    expect(filterTracks(albumMetricTracks, "cr:50", null)).toEqual(filterTracks(albumMetricTracks, "cr=50", null));
     expect(filterTracks(albumMetricTracks, "love:1", null)).toEqual(filterTracks(albumMetricTracks, "love=1", null));
     expect(filterTracks(albumMetricTracks, "cr:50..80", null)).toEqual(albumMetricTracks.slice(0, 2));
     expect(filterTracks(albumMetricTracks, "cr:50..", null)).toEqual(albumMetricTracks.slice(0, 3));

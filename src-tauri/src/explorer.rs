@@ -2279,7 +2279,7 @@ mod tests {
         let warm = std::time::Instant::now();
         crate::live_genres::prepare(&connection).unwrap();
         eprintln!("Warm genre projection: {:?}", warm.elapsed());
-        let query = "love=1 AND cr=99 NOT genre:scores OR soundtrack";
+        let query = "love=1 AND cr=..99 NOT genre:scores OR soundtrack";
         let page = album_page_from_connection(
             &connection,
             AlbumPageRequest {
@@ -2339,7 +2339,7 @@ mod tests {
                 .unwrap()
         );
         for query in [
-            "love=1 AND cr=99 NOT genre:scores OR soundtrack",
+            "love=1 AND cr=..99 NOT genre:scores OR soundtrack",
             "genre:classical",
             "genre:\"Classical\"",
         ] {
@@ -2398,7 +2398,7 @@ mod tests {
         let page = album_page_from_connection(
             &connection,
             AlbumPageRequest {
-                search: Some("love=1 AND cr=99 NOT genre:scores OR soundtrack".into()),
+                search: Some("love=1 AND cr=..99 NOT genre:scores OR soundtrack".into()),
                 ..Default::default()
             },
         )
@@ -4074,14 +4074,58 @@ mod tests {
         let tracks = track_page_from_connection(
             &connection,
             TrackPageRequest {
-                search: Some("cr=50".to_owned()),
+                search: Some("cr=..50".to_owned()),
                 ..TrackPageRequest::default()
             },
             None,
         )
-        .expect("track completeness search");
+        .expect("track completeness up-to search");
         assert_eq!(tracks.items.len(), 3);
         assert!(tracks.items.iter().all(|track| track.artist == "Sigur Rós"));
+
+        let zero_to_fifty = track_page_from_connection(
+            &connection,
+            TrackPageRequest {
+                search: Some("cr:0..50".to_owned()),
+                ..TrackPageRequest::default()
+            },
+            None,
+        )
+        .expect("track completeness 0..50 search");
+        assert_eq!(zero_to_fifty.items.len(), 3);
+
+        let exact_fifty = album_page_from_connection(
+            &connection,
+            AlbumPageRequest {
+                search: Some("cr:50".to_owned()),
+                ..AlbumPageRequest::default()
+            },
+        )
+        .expect("exact 50% album completeness search");
+        assert_eq!(
+            exact_fifty
+                .items
+                .iter()
+                .map(|album| album.id.as_str())
+                .collect::<Vec<_>>(),
+            ["a1"]
+        );
+
+        let exact_hundred = album_page_from_connection(
+            &connection,
+            AlbumPageRequest {
+                search: Some("cr:100".to_owned()),
+                ..AlbumPageRequest::default()
+            },
+        )
+        .expect("exact 100% album completeness search");
+        assert!(!exact_hundred.items.is_empty());
+        assert!(
+            exact_hundred
+                .items
+                .iter()
+                .all(|album| album.rated_tracks == album.total_tracks)
+        );
 
         let albums = album_page_from_connection(
             &connection,
@@ -4173,7 +4217,7 @@ mod tests {
             12
         );
         let request = AlbumPageRequest {
-            search: Some("love=1 AND cr=99 NOT genre:scores OR soundtrack".into()),
+            search: Some("love=1 AND cr=..99 NOT genre:scores OR soundtrack".into()),
             ..Default::default()
         };
         assert!(
@@ -4321,7 +4365,7 @@ mod tests {
             .unwrap();
         attach_aurora_state(&connection, &store).unwrap();
         let request = AlbumPageRequest {
-            search: Some("love=1 AND cr=99 NOT genre:scores OR soundtrack".into()),
+            search: Some("love=1 AND cr=..99 NOT genre:scores OR soundtrack".into()),
             ..Default::default()
         };
         assert!(
@@ -4383,7 +4427,7 @@ mod tests {
         let started = std::time::Instant::now();
         let local = load_album_page(
             AlbumPageRequest {
-                search: Some("love=1 AND cr=99 NOT genre:scores OR soundtrack".into()),
+                search: Some("love=1 AND cr=..99 NOT genre:scores OR soundtrack".into()),
                 ..Default::default()
             },
             &store,
@@ -4470,7 +4514,7 @@ mod tests {
         )
         .unwrap();
         assert!(complete.items.iter().any(|album| album.id == "a1"));
-        let query = "love=1 AND cr=99 NOT genre:scores OR soundtrack";
+        let query = "love=1 AND cr=..99 NOT genre:scores OR soundtrack";
         let albums = album_page_from_connection(
             &connection,
             AlbumPageRequest {
@@ -4532,7 +4576,7 @@ mod tests {
             ])
             .unwrap();
         let request = AlbumPageRequest {
-            search: Some("love=1 AND cr=99 NOT genre:scores OR soundtrack".into()),
+            search: Some("love=1 AND cr=..99 NOT genre:scores OR soundtrack".into()),
             ..Default::default()
         };
         prepare_search_state(&connection, &store, true).unwrap();
@@ -4553,7 +4597,7 @@ mod tests {
         let started = std::time::Instant::now();
         let page = load_album_page(
             AlbumPageRequest {
-                search: Some("love=1 AND cr=99 NOT genre:scores OR soundtrack".into()),
+                search: Some("love=1 AND cr=..99 NOT genre:scores OR soundtrack".into()),
                 page_size: Some(50),
                 ..Default::default()
             },
@@ -5048,7 +5092,7 @@ mod tests {
             let filtered = album_page_from_connection(
                 &connection,
                 AlbumPageRequest {
-                    search: Some("love=1 AND cr=99 NOT genre:scores OR soundtrack".into()),
+                    search: Some("love=1 AND cr=..99 NOT genre:scores OR soundtrack".into()),
                     ..AlbumPageRequest::default()
                 },
             )
