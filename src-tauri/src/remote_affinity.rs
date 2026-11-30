@@ -98,7 +98,15 @@ fn apply(
              JOIN affinity_album_totals t ON a.id = t.album_id
              WHERE a.id = ?1",
             [&album_id],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
+            |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                ))
+            },
         )
         .optional()
         .map_err(|e| e.to_string())?;

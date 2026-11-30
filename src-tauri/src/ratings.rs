@@ -398,10 +398,9 @@ fn query_album_snapshot(
         0.0
     };
     let score = effective_points.map(|rating| {
-        let base = ((rating as f64 * 0.5)
-            + (ratio * 100.0)
-            + (five_star_seconds as f64 / 60.0 * 0.3))
-            / 10.0;
+        let base =
+            ((rating as f64 * 0.5) + (ratio * 100.0) + (five_star_seconds as f64 / 60.0 * 0.3))
+                / 10.0;
         let loved = loved_tracks.max(0) as f64;
         let loved_ratio = if total_tracks > 0 {
             loved / total_tracks as f64

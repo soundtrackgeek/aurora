@@ -2,7 +2,7 @@
 
 ## Updated Album Score formula
 
-Aurora **0.83.2** aligns its live, rolling, Ratings Studio, and remote-affinity Album Score calculations with Music Library **0.222.0**: `((effective_album_rating * 0.5) + (ae_ratio * 100) + (tmoe_minutes * 0.3)) / 10 + (loved_tracks / total_tracks) * ln(1 + loved_tracks) * 30`, rewarding loved-track density alongside diminishing-returns loved count.
+Aurora **0.83.3** aligns its live, rolling, Ratings Studio, and remote-affinity Album Score calculations with Music Library **0.222.0**: `((effective_album_rating * 0.5) + (ae_ratio * 100) + (tmoe_minutes * 0.3)) / 10 + (loved_tracks / total_tracks) * ln(1 + loved_tracks) * 30`, rewarding loved-track density alongside diminishing-returns loved count.
 
 ## Search by Disc Total
 

@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.83.3] - 2026-11-30
+
+### Fixed
+
+- Formatted Aurora's updated Album Score Rust modules (`ratings.rs`, `remote_affinity.rs`) to pass `cargo fmt --check` and CI release verification.
+
 ## [0.83.2] - 2026-11-30
 
 ### Changed
