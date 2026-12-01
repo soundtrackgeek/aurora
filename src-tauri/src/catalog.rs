@@ -176,6 +176,7 @@ pub(crate) fn open_catalog(path: &Path) -> Result<Connection, String> {
     )?;
     crate::disc_totals::prepare_search(&connection, crate::disc_totals::cache_path().as_deref())?;
     prepare_single_keys(&connection)?;
+    prepare_score_credits(&connection)?;
     connection
         .busy_timeout(Duration::from_secs(2))
         .map_err(|error| format!("Could not configure the read-only catalog: {error}"))?;
@@ -206,6 +207,42 @@ pub(crate) fn prepare_single_keys(connection: &Connection) -> Result<(), String>
             "DROP VIEW IF EXISTS temp.aurora_single_keys; CREATE TEMP VIEW aurora_single_keys AS {source};"
         ))
         .map_err(|error| format!("Could not prepare the singles search: {error}"))
+}
+
+/// Exposes Music Library's TMDB score matches and credits as
+/// `temp.aurora_score_matches` and `temp.aurora_score_credits`. An older
+/// catalog has neither table, so the views are empty and credit searches or
+/// groupings find nothing instead of failing.
+pub(crate) fn prepare_score_credits(connection: &Connection) -> Result<(), String> {
+    let present: bool = connection
+        .query_row(
+            "SELECT (SELECT COUNT(*) FROM main.sqlite_master WHERE type = 'table' AND name IN ('tmdb_score_matches', 'tmdb_score_credits')) = 2",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(|error| format!("Could not inspect the score credits tables: {error}"))?;
+    let (matches_source, credits_source) = if present {
+        (
+            "SELECT album_id, status, based_on_book FROM main.tmdb_score_matches",
+            "SELECT c.id, c.album_id, c.person_name, c.role_group, c.job, c.billing_order \
+             FROM main.tmdb_score_credits AS c \
+             JOIN main.tmdb_score_matches AS m ON m.album_id = c.album_id \
+             WHERE m.status = 'matched'",
+        )
+    } else {
+        (
+            "SELECT NULL AS album_id, NULL AS status, 0 AS based_on_book WHERE 0",
+            "SELECT 0 AS id, NULL AS album_id, NULL AS person_name, NULL AS role_group, NULL AS job, 999 AS billing_order WHERE 0",
+        )
+    };
+    connection
+        .execute_batch(&format!(
+            "DROP VIEW IF EXISTS temp.aurora_score_matches; \
+             CREATE TEMP VIEW aurora_score_matches AS {matches_source}; \
+             DROP VIEW IF EXISTS temp.aurora_score_credits; \
+             CREATE TEMP VIEW aurora_score_credits AS {credits_source};"
+        ))
+        .map_err(|error| format!("Could not prepare the score credits search: {error}"))
 }
 
 /// Lowercase without accents, so `gunther` finds Günther and `tiesto` Tiësto,
@@ -247,6 +284,37 @@ fn search_fold_eq(value: &str, folded: &str) -> bool {
     }
 }
 
+/// Whether every whitespace-separated folded word in `folded_words` is a prefix
+/// of at least one alphanumeric word in `value`, ignoring case and accents.
+fn search_fold_prefix(value: &str, folded_words: &str) -> bool {
+    if value.is_ascii() {
+        return folded_words.split_whitespace().all(|needle| {
+            value
+                .split(|character: char| !character.is_ascii_alphanumeric())
+                .filter(|word| !word.is_empty())
+                .any(|word| {
+                    word.len() >= needle.len()
+                        && word.as_bytes()[..needle.len()].eq_ignore_ascii_case(needle.as_bytes())
+                })
+        });
+    }
+    let folded_value = search_fold(value);
+    folded_words.split_whitespace().all(|needle| {
+        folded_value
+            .split(|character: char| !character.is_alphanumeric())
+            .filter(|word| !word.is_empty())
+            .any(|word| word.starts_with(needle))
+    })
+}
+
+fn folded_search_words(value: &str) -> String {
+    search_fold(value)
+        .split(|character: char| !character.is_alphanumeric())
+        .filter(|term| !term.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 pub(crate) fn register_catalog_functions(connection: &Connection) -> Result<(), String> {
     connection
         .create_scalar_function(
@@ -280,6 +348,23 @@ pub(crate) fn register_catalog_functions(connection: &Connection) -> Result<(), 
                 };
                 Ok(match (text(0), text(1)) {
                     (Some(value), Some(folded)) => search_fold_eq(value, folded),
+                    _ => false,
+                })
+            },
+        )
+        .map_err(|error| format!("Could not configure accent-free catalog matching: {error}"))?;
+    connection
+        .create_scalar_function(
+            "search_fold_prefix",
+            2,
+            FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC,
+            |context| {
+                let text = |index| match context.get_raw(index) {
+                    rusqlite::types::ValueRef::Text(bytes) => std::str::from_utf8(bytes).ok(),
+                    _ => None,
+                };
+                Ok(match (text(0), text(1)) {
+                    (Some(value), Some(folded_words)) => search_fold_prefix(value, folded_words),
                     _ => false,
                 })
             },
@@ -1079,6 +1164,29 @@ impl ExtendedSearchField {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
+enum ScoreCreditRole {
+    Actor,
+    Director,
+    Writer,
+    Screenplay,
+    Creator,
+}
+
+impl ScoreCreditRole {
+    fn sql_filter(self, alias: &str) -> String {
+        match self {
+            Self::Actor => format!("{alias}.role_group = 'actor'"),
+            Self::Director => format!("{alias}.role_group = 'director'"),
+            Self::Writer => format!("{alias}.role_group = 'writer'"),
+            Self::Screenplay => {
+                format!("{alias}.role_group = 'writer' AND lower({alias}.job) = 'screenplay'")
+            }
+            Self::Creator => format!("{alias}.role_group = 'creator'"),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
 enum CatalogSearchField {
     Any,
     Artist,
@@ -1100,6 +1208,10 @@ enum CatalogSearchField {
     Sound,
     /// `vibe:` matches a description of the sound (see `vibe`).
     Vibe,
+    /// TMDB score credits (`actor:`, `director:`, `writer:`, `screenplay:`, `creator:`).
+    ScoreCredit(ScoreCreditRole),
+    /// TMDB `based_on_book` (`book:yes` / `book:no`).
+    Book,
     Extended(ExtendedSearchField),
 }
 
@@ -1117,6 +1229,8 @@ impl CatalogSearchField {
             | Self::Sonic
             | Self::Sound
             | Self::Vibe
+            | Self::ScoreCredit(_)
+            | Self::Book
             | Self::Extended(_) => None,
             Self::Artist => Some("display_artist"),
             Self::AlbumArtist => Some("album_artist_display"),
@@ -1140,6 +1254,8 @@ impl CatalogSearchField {
             | Self::Sonic
             | Self::Sound
             | Self::Vibe
+            | Self::ScoreCredit(_)
+            | Self::Book
             | Self::Extended(_) => None,
             Self::Artist => Some("display_artist"),
             Self::AlbumArtist => Some("album_artist_display"),
@@ -1160,6 +1276,14 @@ enum CatalogSearchMatch {
     /// A normalized description: the best-fitting share of tracks in Songs,
     /// of albums in Albums and Artists.
     Vibe(String),
+    /// TMDB score credit person match (actor, director, writer, screenplay, creator).
+    ScoreCredit {
+        role: ScoreCreditRole,
+        value: String,
+        exact: bool,
+    },
+    /// TMDB `based_on_book` match (`book:yes` / `book:no`).
+    BasedOnBook(bool),
     Extended {
         field: ExtendedSearchField,
         from: Option<f64>,
@@ -1252,7 +1376,9 @@ impl CatalogSearch {
             | CatalogSearchMatch::Extended { .. } => None,
             CatalogSearchMatch::Analyzed(_)
             | CatalogSearchMatch::Sound(_)
-            | CatalogSearchMatch::Vibe(_) => None,
+            | CatalogSearchMatch::Vibe(_)
+            | CatalogSearchMatch::ScoreCredit { .. }
+            | CatalogSearchMatch::BasedOnBook(_) => None,
         }
     }
 
@@ -1393,6 +1519,12 @@ fn parse_search_field(value: &str) -> Option<CatalogSearchField> {
         "love" => Some(CatalogSearchField::Love),
         "single" | "singles" => Some(CatalogSearchField::Single),
         "genres" => Some(CatalogSearchField::GenreCount),
+        "actor" => Some(CatalogSearchField::ScoreCredit(ScoreCreditRole::Actor)),
+        "director" => Some(CatalogSearchField::ScoreCredit(ScoreCreditRole::Director)),
+        "writer" => Some(CatalogSearchField::ScoreCredit(ScoreCreditRole::Writer)),
+        "screenplay" => Some(CatalogSearchField::ScoreCredit(ScoreCreditRole::Screenplay)),
+        "creator" => Some(CatalogSearchField::ScoreCredit(ScoreCreditRole::Creator)),
+        "book" => Some(CatalogSearchField::Book),
         _ => None,
     }
 }
@@ -1977,6 +2109,52 @@ pub(crate) fn parse_catalog_search(input: &str) -> Result<CatalogSearch, String>
                             }
                         }
                     }
+                    CatalogSearchField::ScoreCredit(role) => match exact {
+                        Some(value) => CatalogSearchMatch::ScoreCredit {
+                            role,
+                            value,
+                            exact: true,
+                        },
+                        None => {
+                            let terms = value
+                                .split(|character: char| !character.is_alphanumeric())
+                                .filter(|term| !term.is_empty())
+                                .count();
+                            if terms == 0 {
+                                return Err(
+                                    "Search needs a word or an exact quoted value.".to_owned()
+                                );
+                            }
+                            term_count += terms;
+                            if term_count > MAX_FTS_SEARCH_TERMS {
+                                return Err(format!(
+                                    "Search can contain at most {MAX_FTS_SEARCH_TERMS} words."
+                                ));
+                            }
+                            CatalogSearchMatch::ScoreCredit {
+                                role,
+                                value: value.trim().to_owned(),
+                                exact: false,
+                            }
+                        }
+                    },
+                    CatalogSearchField::Book => {
+                        match exact
+                            .as_deref()
+                            .unwrap_or(value)
+                            .to_ascii_lowercase()
+                            .as_str()
+                        {
+                            "yes" => CatalogSearchMatch::BasedOnBook(true),
+                            "no" => CatalogSearchMatch::BasedOnBook(false),
+                            _ => {
+                                return Err(
+                                    "Use book:yes or book:no to filter scores based on a book."
+                                        .into(),
+                                );
+                            }
+                        }
+                    }
                     _ => match exact {
                         Some(value) => CatalogSearchMatch::Exact(value),
                         None => CatalogSearchMatch::Prefix(build_fts_prefix_query(
@@ -2188,8 +2366,37 @@ fn non_prefix_predicate(
         | CatalogSearchMatch::GenreCountRange { .. }
         | CatalogSearchMatch::Sound(_)
         | CatalogSearchMatch::Vibe(_)
+        | CatalogSearchMatch::ScoreCredit { .. }
+        | CatalogSearchMatch::BasedOnBook(_)
         | CatalogSearchMatch::Extended { .. } => None,
     }
+}
+
+fn score_credit_predicate(
+    album_id_expr: &str,
+    role: ScoreCreditRole,
+    value: &str,
+    exact: bool,
+    params: &mut Vec<Value>,
+) -> String {
+    let role_filter = role.sql_filter("credit");
+    let name_match = if exact {
+        params.push(Value::Text(search_fold(value)));
+        "search_fold_eq(TRIM(COALESCE(credit.person_name, '')), ?)"
+    } else {
+        params.push(Value::Text(folded_search_words(value)));
+        "search_fold_prefix(COALESCE(credit.person_name, ''), ?)"
+    };
+    format!(
+        "{album_id_expr} IN (SELECT credit.album_id FROM temp.aurora_score_credits AS credit WHERE {role_filter} AND {name_match})"
+    )
+}
+
+fn based_on_book_predicate(album_id_expr: &str, yes: bool, params: &mut Vec<Value>) -> String {
+    params.push(Value::Integer(i64::from(yes)));
+    format!(
+        "{album_id_expr} IN (SELECT score_match.album_id FROM temp.aurora_score_matches AS score_match WHERE score_match.status = 'matched' AND score_match.based_on_book = ?)"
+    )
 }
 
 fn album_level_predicate(
@@ -2247,6 +2454,18 @@ fn album_level_predicate(
         CatalogSearchMatch::Vibe(text) => Some(format!(
             "{} IS NOT NULL",
             crate::vibe::album_sql(text, &format!("{alias}.id"))
+        )),
+        CatalogSearchMatch::ScoreCredit { role, value, exact } => Some(score_credit_predicate(
+            &format!("{alias}.id"),
+            *role,
+            value,
+            *exact,
+            params,
+        )),
+        CatalogSearchMatch::BasedOnBook(yes) => Some(based_on_book_predicate(
+            &format!("{alias}.id"),
+            *yes,
+            params,
         )),
         _ => None,
     }
@@ -2438,7 +2657,9 @@ fn group_fts_query(group: &CatalogSearchGroup) -> Option<String> {
             | CatalogSearchMatch::Extended { .. } => None,
             CatalogSearchMatch::Analyzed(_)
             | CatalogSearchMatch::Sound(_)
-            | CatalogSearchMatch::Vibe(_) => None,
+            | CatalogSearchMatch::Vibe(_)
+            | CatalogSearchMatch::ScoreCredit { .. }
+            | CatalogSearchMatch::BasedOnBook(_) => None,
         })
         .collect::<Vec<_>>();
     (!queries.is_empty()).then(|| queries.join(" OR "))
@@ -2499,6 +2720,20 @@ pub(crate) fn push_track_search_predicates(
                     Some(track_sound_predicate("t", *label, params))
                 }
                 CatalogSearchMatch::Vibe(text) => Some(crate::vibe::track_predicate(text, "t")),
+                CatalogSearchMatch::ScoreCredit { role, value, exact } => {
+                    Some(score_credit_predicate(
+                        "COALESCE(t.album_id, '')",
+                        *role,
+                        value,
+                        *exact,
+                        params,
+                    ))
+                }
+                CatalogSearchMatch::BasedOnBook(yes) => Some(based_on_book_predicate(
+                    "COALESCE(t.album_id, '')",
+                    *yes,
+                    params,
+                )),
                 matcher => track_album_level_predicate("t", matcher, params),
             }
         }));
@@ -4554,5 +4789,109 @@ mod tests {
             normalize_track_key(r"\\?\H:/MUSIC/KoЯn", " 01 Song.MP3 "),
             "h:\\music\\koяn\\01 song.mp3"
         );
+    }
+
+    #[test]
+    fn score_credit_search_matches_albums_tracks_and_handles_missing_tables() {
+        // Without TMDB tables, prepare_score_credits creates empty views and queries return no matches.
+        let empty_db = Connection::open_in_memory().expect("empty fixture");
+        register_catalog_functions(&empty_db).expect("functions");
+        prepare_score_credits(&empty_db).expect("empty score credits views");
+        empty_db
+            .execute_batch(
+                "CREATE TABLE albums (id TEXT PRIMARY KEY, album TEXT);
+                 CREATE TABLE tracks (id INTEGER PRIMARY KEY, album_id TEXT, title TEXT);
+                 INSERT INTO albums VALUES ('a1', 'Rocky');
+                 INSERT INTO tracks VALUES (1, 'a1', 'Gonna Fly Now');",
+            )
+            .expect("schema");
+        let run_albums = |db: &Connection, query: &str| -> Vec<String> {
+            let search = parse_catalog_search(query).expect(query);
+            let mut sql = String::from("SELECT a.id FROM albums AS a WHERE 1 = 1");
+            let mut params = Vec::new();
+            push_album_search_predicates(&mut sql, &mut params, &search);
+            sql.push_str(" ORDER BY a.id");
+            let mut stmt = db.prepare(&sql).expect("prepare albums");
+            stmt.query_map(rusqlite::params_from_iter(params.iter()), |row| row.get(0))
+                .expect("query albums")
+                .map(|row| row.expect("album id"))
+                .collect()
+        };
+        let run_tracks = |db: &Connection, query: &str| -> Vec<i64> {
+            let search = parse_catalog_search(query).expect(query);
+            let mut sql = String::from("SELECT t.id FROM tracks AS t WHERE 1 = 1");
+            let mut params = Vec::new();
+            push_track_search_predicates(&mut sql, &mut params, &search);
+            sql.push_str(" ORDER BY t.id");
+            let mut stmt = db.prepare(&sql).expect("prepare tracks");
+            stmt.query_map(rusqlite::params_from_iter(params.iter()), |row| row.get(0))
+                .expect("query tracks")
+                .map(|row| row.expect("track id"))
+                .collect()
+        };
+        assert!(run_albums(&empty_db, "actor:sylvester stallone").is_empty());
+        assert!(run_albums(&empty_db, "book:yes").is_empty());
+        assert!(run_albums(&empty_db, "book:no").is_empty());
+        assert_eq!(run_albums(&empty_db, "NOT book:yes"), vec!["a1"]);
+
+        // Now test with populated TMDB tables.
+        let db = Connection::open_in_memory().expect("tmdb fixture");
+        register_catalog_functions(&db).expect("functions");
+        db.execute_batch(
+            "CREATE TABLE albums (id TEXT PRIMARY KEY, album TEXT);
+             CREATE TABLE tracks (id INTEGER PRIMARY KEY, album_id TEXT, title TEXT);
+             CREATE TABLE tmdb_score_matches (
+                 album_id TEXT PRIMARY KEY,
+                 status TEXT NOT NULL,
+                 based_on_book INTEGER NOT NULL DEFAULT 0
+             );
+             CREATE TABLE tmdb_score_credits (
+                 id INTEGER PRIMARY KEY AUTOINCREMENT,
+                 album_id TEXT NOT NULL,
+                 person_name TEXT NOT NULL,
+                 role_group TEXT NOT NULL,
+                 job TEXT NOT NULL,
+                 billing_order INTEGER NOT NULL DEFAULT 999
+             );
+             INSERT INTO albums VALUES ('a1', 'Rocky'), ('a2', 'Gladiator'), ('a3', 'Star Wars'), ('a4', 'Arrow'), ('a5', 'Unmatched'), ('a6', 'Pop Album');
+             INSERT INTO tracks VALUES (1, 'a1', 'Track 1'), (2, 'a2', 'Track 2'), (3, 'a3', 'Track 3'), (4, 'a4', 'Track 4'), (5, NULL, 'Orphan');
+             INSERT INTO tmdb_score_matches VALUES
+                 ('a1', 'matched', 0),
+                 ('a2', 'matched', 0),
+                 ('a3', 'matched', 0),
+                 ('a4', 'matched', 1),
+                 ('a5', 'unmatched', 0);
+             INSERT INTO tmdb_score_credits (album_id, person_name, role_group, job, billing_order) VALUES
+                 ('a1', 'Sylvester Stallone', 'actor', 'Actor', 0),
+                 ('a1', 'Stellan Skarsgård', 'actor', 'Actor', 1),
+                 ('a2', 'Ridley Scott', 'director', 'Director', 0),
+                 ('a2', 'Akiva Goldsman', 'writer', 'Screenplay', 1),
+                 ('a3', 'George Lucas', 'director', 'Director', 0),
+                 ('a3', 'George Lucas', 'writer', 'Writer', 1),
+                 ('a4', 'Greg Berlanti', 'creator', 'Creator', 0),
+                 ('a5', 'Ghost Actor', 'actor', 'Actor', 0);",
+        )
+        .expect("tmdb schema");
+        prepare_score_credits(&db).expect("score credits views");
+
+        assert_eq!(run_albums(&db, "actor:sylvester stallone"), vec!["a1"]);
+        assert_eq!(run_albums(&db, "actor:skarsgard"), vec!["a1"]);
+        assert_eq!(run_albums(&db, "actor:\"Stellan Skarsgard\""), vec!["a1"]);
+        assert_eq!(run_albums(&db, "director:scott"), vec!["a2"]);
+        assert_eq!(run_albums(&db, "writer:\"george lucas\""), vec!["a3"]);
+        assert_eq!(run_albums(&db, "writer:goldsman"), vec!["a2"]);
+        assert_eq!(run_albums(&db, "screenplay:akiva goldsman"), vec!["a2"]);
+        // George Lucas has job 'Writer', not 'Screenplay'.
+        assert!(run_albums(&db, "screenplay:george lucas").is_empty());
+        assert_eq!(run_albums(&db, "creator:greg berlanti"), vec!["a4"]);
+        assert_eq!(run_albums(&db, "book:yes"), vec!["a4"]);
+        assert_eq!(run_albums(&db, "book:no"), vec!["a1", "a2", "a3"]);
+        // Unmatched TMDB rows never match credits or book:.
+        assert!(run_albums(&db, "actor:ghost").is_empty());
+        // OR inherits field; Songs matches tracks of qualifying albums and NOT includes orphan tracks.
+        assert_eq!(run_albums(&db, "director:scott OR lucas"), vec!["a2", "a3"]);
+        assert_eq!(run_tracks(&db, "director:scott"), vec![2]);
+        assert_eq!(run_tracks(&db, "NOT book:yes"), vec![1, 2, 3, 5]);
+        assert!(parse_catalog_search("book:maybe").is_err());
     }
 }

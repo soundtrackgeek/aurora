@@ -74,6 +74,12 @@ In Charts, an album's **Open in Library** action opens a fresh exact album searc
 | `disc:` | The Disc Total tag: per track in Songs; in Albums and Artists, an album with a track that has it. `disc:none` finds a blank Disc Total, `disc:0` an explicit 0. See [Disc Total](#disc-total-disc) | `disc:3`, `disc:2..`, `disc:none` |
 | `sound:` | A sound descriptor heard in the audio: per track in Songs; in Albums and Artists, on at least a third of an album's tracks | `sound:choir`, `sound:synth OR chiptune` |
 | `vibe:` | A description of the sound in your own words: the best-fitting 2% of tracks in Songs, of albums in Albums and Artists | `vibe:"dark ambient drone"`, `vibe:"heroic brass fanfare" sort:vibe` |
+| `actor:` | Top-billed movie or TV actor (TMDB score credits) | `actor:sylvester stallone` |
+| `director:` | Movie or TV director (TMDB score credits) | `director:scott` |
+| `writer:` | Movie or TV writer, any writing role (TMDB score credits) | `writer:"george lucas"` |
+| `screenplay:` | Screenplay writer specifically (TMDB score credits) | `screenplay:akiva goldsman` |
+| `creator:` | TV series creator (TMDB score credits) | `creator:greg berlanti` |
+| `book:` | Movie or TV score based on a book (`yes` or `no`, TMDB) | `book:yes`, `book:no` |
 
 `artist:` and `aartist:` are intentionally different. Use `artist:` for a track's credited performer and `aartist:` for the artist used to group an album.
 
@@ -199,12 +205,28 @@ With `group:`, results are ordered by the group first. Each group starts under a
 | `group:love` | Albums: loved-track count, such as "3 loved tracks". Songs: "Loved" or "Not loved" | Most first | ✓ | ✓ |
 | `group:ar` | Album rating in half stars, such as "4.5 stars"; in Songs the containing album's rating | Highest first | ✓ | ✓ |
 | `group:sound` | The track's most likely sound descriptor, such as "Choir"; in Albums the descriptor the most tracks carry | A–Z | ✓ | ✓ |
+| `group:actor` | Top-billed actor (TMDB score credits); albums without one go under "No actor" | A–Z | ✓ | ✓ |
+| `group:director` | Top-billed director (TMDB score credits); albums without one go under "No director" | A–Z | ✓ | ✓ |
+| `group:writer` | Top-billed writer (TMDB score credits); albums without one go under "No writer" | A–Z | ✓ | ✓ |
+| `group:screenplay` | Top-billed screenplay writer (TMDB score credits); albums without one go under "No screenplay" | A–Z | ✓ | ✓ |
+| `group:creator` | Top-billed TV creator (TMDB score credits); albums without one go under "No creator" | A–Z | ✓ | ✓ |
+| `group:book` | Whether the score is based on a book ("Based on a book" / "Not based on a book") | A–Z | ✓ | ✓ |
 
 Text groups take `za` (or `az`) after a space to reverse them: `group:genre za`, `group:country za`. Numeric groups use `..`: `group:year..` / `group:..year` for oldest / newest first, and `group:love..` or `group:ar..` for lowest first. Items without a value come last in either direction, under headings such as "No genre", "No country", "No year", "Not rated" and "No sound descriptor". Grouping is not available in Artists. Group names are compared without regard to case, so "Synthpop" and "synthpop" share a heading.
 
 Album ratings are grouped to the nearest half star of the catalog's album rating (effective, then calculated, then stored). An album rated 4.34 stars is grouped under "4.5 stars"; use `ar:` ranges for exact bounds.
 
 Grouping by country or rating in Songs looks up the album artist or album for every matching song. On a very large unfiltered library, the first page can take longer to load than an ungrouped one. Adding a filter keeps it fast.
+
+### Score credits: `actor:`, `director:`, `writer:`, `screenplay:`, `creator:`, and `book:`
+
+These fields search Music Library's imported TMDB movie and TV score credits (**Settings → Score credits · TMDB**). They match at the album level across Albums, Artists, and Songs (matching the tracks of qualifying albums).
+
+- `actor:`, `director:`, `writer:`, `screenplay:`, and `creator:` use word-prefix matching when unquoted (`director:scott` finds Ridley Scott and Tony Scott; `actor:sylvester stallone` requires both words) and exact full-name matching when quoted (`writer:"george lucas"`). Matching ignores case and accents.
+- `writer:` matches any writing credit (Writer, Screenplay, Story, Novel, Teleplay, etc.); `screenplay:` narrows to `Screenplay` credits specifically.
+- `book:yes` finds matched movie and TV scores based on a book; `book:no` finds matched scores that are not based on a book. Unmatched or non-score albums do not match either value (use `NOT book:yes` to exclude book adaptations from the full catalog).
+- `group:actor`, `group:director`, `group:writer`, `group:screenplay`, `group:creator`, and `group:book` group results by the top-billed credit or book status, with unmatched items placed last.
+- Catalogs without TMDB score credit tables match nothing for these fields instead of failing.
 
 ### Artist lifespans
 

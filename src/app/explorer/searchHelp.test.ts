@@ -3,7 +3,7 @@ import { searchSuggestions, searchSyntaxHint } from "./searchHelp";
 
 it("offers only fields supported by the current view", () => {
   const albums = searchSuggestions("", "albums").fields.map(({ name }) => name);
-  expect(albums).toEqual(expect.arrayContaining(["sbb", "vibe", "sound", "sort", "group", "genres"]));
+  expect(albums).toEqual(expect.arrayContaining(["sbb", "vibe", "sound", "sort", "group", "genres", "actor", "director", "writer", "screenplay", "creator", "book"]));
   expect(albums).not.toContain("ti");
   expect(searchSuggestions("", "artists").fields.map(({ name }) => name)).not.toContain("group");
 });

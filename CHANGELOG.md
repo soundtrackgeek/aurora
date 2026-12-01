@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.84.0] - 2026-12-01
+
+### Added
+
+- Search Albums, Songs, and Artists by Music Library's TMDB movie and TV score credits with `actor:`, `director:`, `writer:`, `screenplay:`, `creator:`, and `book:yes` / `book:no`. Unquoted names use accent- and case-insensitive word-prefix matching (`director:scott`, `actor:sylvester stallone`), while quoted names match the full name (`writer:"george lucas"`).
+- Group Albums and Songs by TMDB score credits with `group:actor`, `group:director`, `group:writer`, `group:screenplay`, `group:creator`, and `group:book` (using the top-billed credit per album, with unmatched albums placed last).
+
 ## [0.83.4] - 2026-11-30
 
 ### Changed

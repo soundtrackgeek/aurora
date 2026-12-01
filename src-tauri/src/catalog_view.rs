@@ -80,6 +80,13 @@ pub(crate) enum GroupField {
     AlbumRating,
     /// The track's top sound descriptor; in Albums, the one most tracks carry.
     Sound,
+    /// Top-billed TMDB score credits and book-adaptation status.
+    Actor,
+    Director,
+    Writer,
+    Screenplay,
+    Creator,
+    Book,
 }
 
 impl GroupField {
@@ -97,6 +104,12 @@ impl GroupField {
             "love" => Self::Love,
             "ar" => Self::AlbumRating,
             "sound" => Self::Sound,
+            "actor" => Self::Actor,
+            "director" => Self::Director,
+            "writer" => Self::Writer,
+            "screenplay" => Self::Screenplay,
+            "creator" => Self::Creator,
+            "book" => Self::Book,
             _ => return None,
         })
     }
@@ -115,6 +128,12 @@ impl GroupField {
             Self::Love => "love",
             Self::AlbumRating => "ar",
             Self::Sound => "sound",
+            Self::Actor => "actor",
+            Self::Director => "director",
+            Self::Writer => "writer",
+            Self::Screenplay => "screenplay",
+            Self::Creator => "creator",
+            Self::Book => "book",
         }
     }
 
@@ -128,6 +147,12 @@ impl GroupField {
                 | Self::Publisher
                 | Self::Country
                 | Self::Sound
+                | Self::Actor
+                | Self::Director
+                | Self::Writer
+                | Self::Screenplay
+                | Self::Creator
+                | Self::Book
         )
     }
 
@@ -151,7 +176,7 @@ pub(crate) struct CatalogView {
 }
 
 const SORT_HELP: &str = "Use sort:random, sort:year.., sort:..year, sort:ryear.., sort:added.., sort:rating.., sort:rank, sort:frank, sort:az, sort:za, sort:title az, sort:album az, sort:aartist za or sort:vibe.";
-const GROUP_HELP: &str = "Use group:genre, group:aartist, group:artist, group:album, group:publisher, group:country, group:year, group:ryear, group:decade, group:love, group:ar or group:sound.";
+const GROUP_HELP: &str = "Use group:genre, group:aartist, group:artist, group:album, group:publisher, group:country, group:year, group:ryear, group:decade, group:love, group:ar, group:sound, group:actor, group:director, group:writer, group:screenplay, group:creator or group:book.";
 
 /// Fields that order by a number and take `name..` / `..name`.
 fn numeric_sort(name: &str, descending: bool) -> Option<ViewSort> {
@@ -613,6 +638,34 @@ pub(crate) fn group_sql(
             let name = crate::sound_descriptors::label_sql(&top);
             (format!("lower({name})"), name, false)
         }
+        GroupField::Actor
+        | GroupField::Director
+        | GroupField::Writer
+        | GroupField::Screenplay
+        | GroupField::Creator => {
+            let album_id = if albums { "a.id" } else { "t.album_id" };
+            let role_filter = match group.field {
+                GroupField::Actor => "credit_group.role_group = 'actor'",
+                GroupField::Director => "credit_group.role_group = 'director'",
+                GroupField::Writer => "credit_group.role_group = 'writer'",
+                GroupField::Screenplay => {
+                    "credit_group.role_group = 'writer' AND lower(credit_group.job) = 'screenplay'"
+                }
+                GroupField::Creator => "credit_group.role_group = 'creator'",
+                _ => unreachable!(),
+            };
+            let person = format!(
+                "(SELECT NULLIF(trim(credit_group.person_name), '') FROM temp.aurora_score_credits AS credit_group WHERE credit_group.album_id = {album_id} AND {role_filter} ORDER BY credit_group.billing_order ASC, credit_group.id ASC LIMIT 1)"
+            );
+            (format!("lower({person})"), person, false)
+        }
+        GroupField::Book => {
+            let album_id = if albums { "a.id" } else { "t.album_id" };
+            let book = format!(
+                "(SELECT CASE WHEN book_group.based_on_book = 1 THEN 'Based on a book' ELSE 'Not based on a book' END FROM temp.aurora_score_matches AS book_group WHERE book_group.album_id = {album_id} AND book_group.status = 'matched' LIMIT 1)"
+            );
+            (format!("lower({book})"), book, false)
+        }
     };
     let sortable = if numeric {
         format!("printf('%08d', {value})")
@@ -637,6 +690,12 @@ pub(crate) fn group_sql(
         GroupField::Love => "No loved tracks",
         GroupField::AlbumRating => "Not rated",
         GroupField::Sound => "No sound descriptor",
+        GroupField::Actor => "No actor",
+        GroupField::Director => "No director",
+        GroupField::Writer => "No writer",
+        GroupField::Screenplay => "No screenplay",
+        GroupField::Creator => "No creator",
+        GroupField::Book => "No book info",
     };
     GroupSql {
         key,
@@ -797,5 +856,24 @@ mod tests {
             ArtistSort::NameDesc
         );
         assert!(artist_sort(ViewSort::Random).is_err());
+    }
+
+    #[test]
+    fn parses_score_credit_groups() {
+        for (query, expected_field, expected_desc) in [
+            ("group:actor", GroupField::Actor, false),
+            ("group:actor za", GroupField::Actor, true),
+            ("group:director", GroupField::Director, false),
+            ("group:writer", GroupField::Writer, false),
+            ("group:screenplay", GroupField::Screenplay, false),
+            ("group:creator", GroupField::Creator, false),
+            ("group:book", GroupField::Book, false),
+            ("group:book za", GroupField::Book, true),
+        ] {
+            let group = split(query).1.group.expect(query);
+            assert_eq!(group.field, expected_field, "{query}");
+            assert_eq!(group.descending, expected_desc, "{query}");
+        }
+        assert!(split_catalog_view("group:director..").is_err());
     }
 }
