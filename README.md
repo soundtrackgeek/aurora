@@ -2,7 +2,7 @@
 
 ## Search and group by TMDB score credits
 
-Aurora **0.84.0** searches and groups movie and TV scores using Music Library's imported TMDB credits (`actor:`, `director:`, `writer:`, `screenplay:`, `creator:`, and `book:yes` / `book:no`). Try `actor:sylvester stallone`, `director:scott`, `writer:"george lucas"`, `screenplay:akiva goldsman`, `creator:greg berlanti`, or `book:yes`. Add `group:actor`, `group:director`, `group:writer`, `group:screenplay`, `group:creator`, or `group:book` to organize Albums or Songs under headings by top-billed credit or book-adaptation status. Aurora NG **0.32.0** supports the same fields and groupings. See `docs/search.md`.
+Aurora **0.84.0** searches and groups movie and TV scores using Music Library's imported TMDB credits (`actor:`, `director:`, `writer:`, `screenplay:`, `creator:`, and `book:yes` / `book:no`). Try `actor:sylvester stallone`, `director:scott`, `writer:"george lucas"`, `screenplay:akiva goldsman`, `creator:greg berlanti`, or `book:yes`. Add `group:actor`, `group:director`, `group:writer`, `group:screenplay`, `group:creator`, or `group:book` to organize Albums or Songs under headings by top-billed credit or book-adaptation status. Aurora NG **0.32.0** supports the same fields and groupings (documented in `AGENTS.md` in **0.84.1** to also tag Aurora NG releases). See `docs/search.md`.
 
 ## Updated Album Score formula
 

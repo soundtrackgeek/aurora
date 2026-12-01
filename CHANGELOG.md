@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.84.1] - 2026-12-01
+
+### Changed
+
+- Documented in `AGENTS.md` that tasks touching Aurora NG must also tag and push its GitHub Release (`vX.Y.Z`) after `master` CI completes.
+
 ## [0.84.0] - 2026-12-01
 
 ### Added
