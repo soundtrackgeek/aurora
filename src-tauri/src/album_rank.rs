@@ -1,15 +1,27 @@
 //! An album's Rank: its place by Album Score among the fully rated albums of its
-//! original year. An album still being rated is placed among those finished albums,
-//! so its Rank moves as its score does.
+//! original year (and genre pool), and its Artist Rank among the fully rated
+//! albums of the same album artist. An album still being rated is placed among
+//! those finished albums, so both ranks move live as its score does.
 //!
-//! Scores-umbrella albums are ranked only against other scores, Soundtrack albums only
-//! against other soundtracks, and everything else against the rest of the library.
+//! For year Rank, Scores-umbrella albums are ranked only against other scores,
+//! Soundtrack albums only against other soundtracks, and everything else against
+//! the rest of the library. Artist Rank compares all albums by the same artist
+//! across every year and genre, and appears once at least one track is rated.
 
 use std::collections::{BTreeSet, HashMap};
 
 use rusqlite::{Connection, OptionalExtension, params_from_iter};
+use serde::Serialize;
 
 use crate::explorer::AlbumSummary;
+
+/// Both ranks shown for an album: year/pool Rank and artist Rank.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct AlbumRanks {
+    pub(crate) year_rank: Option<u32>,
+    pub(crate) artist_rank: Option<u32>,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum RankPool {
@@ -66,8 +78,42 @@ pub(crate) fn ranks_sql() -> String {
     )
 }
 
+/// One row per album with an Album Score and at least one rated track:
+/// `album_id`, `album_score`, `artist_rank` and `final_artist_rank`.
+/// `artist_rank` is the circled Rank on the album cover: one more than the
+/// artist's fully rated albums with a higher score, so an album still being
+/// rated is placed among them without pushing finished albums down.
+/// `final_artist_rank` is the same number once every track is rated, NULL
+/// before. Uses alias `a` for `albums` so `artist_identity::project_sql`
+/// upgrades `artist_key_sql` when artist identities are published.
+pub(crate) fn artist_ranks_sql() -> String {
+    let artist_key = crate::catalog::artist_key_sql("a.album_artist_display");
+    format!(
+        "SELECT album_id, album_score, artist_rank, CASE WHEN complete THEN artist_rank END AS final_artist_rank \
+         FROM (SELECT album_id, album_score, complete, \
+             1 + COALESCE(SUM(complete) OVER (PARTITION BY artist_key ORDER BY album_score DESC \
+               RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW EXCLUDE GROUP), 0) AS artist_rank \
+           FROM (SELECT a.id AS album_id, \
+               {artist_key} AS artist_key, \
+               CASE WHEN ranked_live.album_id IS NOT NULL THEN ranked_live.album_score \
+                    ELSE a.album_score END AS album_score, \
+               CASE WHEN ranked_state.album_id IS NOT NULL THEN ranked_state.rated_tracks \
+                    ELSE a.rated_tracks END AS rated_tracks, \
+               CASE WHEN ranked_state.album_id IS NOT NULL \
+                    THEN ranked_state.total_tracks > 0 AND ranked_state.rated_tracks >= ranked_state.total_tracks \
+                    ELSE a.total_tracks > 0 AND a.rated_tracks >= a.total_tracks END AS complete \
+             FROM albums AS a \
+             LEFT JOIN temp.aurora_live_album_metrics AS ranked_live ON ranked_live.album_id = a.id \
+             LEFT JOIN temp.aurora_live_album_rating_state AS ranked_state ON ranked_state.album_id = a.id) \
+           WHERE album_score IS NOT NULL AND COALESCE(rated_tracks, 0) > 0)"
+    )
+}
+
 /// Fully rated albums' IDs and scores by original year and genre pool.
 type RankPools = HashMap<(i64, RankPool), Vec<(String, f64)>>;
+
+/// Fully rated albums' IDs and scores by artist key.
+type ArtistPools = HashMap<String, Vec<(String, f64)>>;
 
 fn rank_year(album: &AlbumSummary) -> Option<i64> {
     album
@@ -93,6 +139,7 @@ fn has_temp_table(connection: &Connection, name: &str) -> bool {
 struct LiveSql {
     joins: String,
     score: &'static str,
+    rated: &'static str,
     complete: &'static str,
 }
 
@@ -104,19 +151,26 @@ fn live_sql(connection: &Connection) -> LiveSql {
     } else {
         "a.album_score"
     };
-    let complete = if has_temp_table(connection, "aurora_live_album_rating_state") {
+    let (rated, complete) = if has_temp_table(connection, "aurora_live_album_rating_state") {
         joins.push_str(
             " LEFT JOIN temp.aurora_live_album_rating_state AS state ON state.album_id = a.id",
         );
-        "CASE WHEN state.album_id IS NOT NULL \
-           THEN state.total_tracks > 0 AND state.rated_tracks >= state.total_tracks \
-           ELSE a.total_tracks > 0 AND a.rated_tracks >= a.total_tracks END"
+        (
+            "CASE WHEN state.album_id IS NOT NULL THEN state.rated_tracks ELSE a.rated_tracks END",
+            "CASE WHEN state.album_id IS NOT NULL \
+               THEN state.total_tracks > 0 AND state.rated_tracks >= state.total_tracks \
+               ELSE a.total_tracks > 0 AND a.rated_tracks >= a.total_tracks END",
+        )
     } else {
-        "a.total_tracks > 0 AND a.rated_tracks >= a.total_tracks"
+        (
+            "a.rated_tracks",
+            "a.total_tracks > 0 AND a.rated_tracks >= a.total_tracks",
+        )
     };
     LiveSql {
         joins,
         score,
+        rated,
         complete,
     }
 }
@@ -161,8 +215,86 @@ fn scored_albums(connection: &Connection, years: &BTreeSet<i64>) -> Result<RankP
     Ok(pools)
 }
 
-/// Sets `year_rank` on every album that has an Album Score and an original year:
-/// one more than the fully rated albums of its year and pool that score higher.
+/// Artist key for each requested album ID, matching `artist_ranks_sql`.
+fn artist_keys_for_albums(
+    connection: &Connection,
+    album_ids: &[&str],
+) -> Result<HashMap<String, String>, String> {
+    let mut keys = HashMap::new();
+    if album_ids.is_empty() {
+        return Ok(keys);
+    }
+    let key_expr = crate::artist_identity::key_sql(connection, "a.album_artist_display");
+    for chunk in album_ids.chunks(500) {
+        let placeholders = vec!["?"; chunk.len()].join(", ");
+        let sql =
+            format!("SELECT a.id, {key_expr} FROM albums AS a WHERE a.id IN ({placeholders})");
+        let mut statement = connection
+            .prepare(&sql)
+            .map_err(|error| format!("Could not prepare album artist keys: {error}"))?;
+        let rows = statement
+            .query_map(params_from_iter(chunk.iter().copied()), |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })
+            .map_err(|error| format!("Could not read album artist keys: {error}"))?;
+        for row in rows {
+            let (id, key) =
+                row.map_err(|error| format!("Could not decode album artist keys: {error}"))?;
+            keys.insert(id, key);
+        }
+    }
+    Ok(keys)
+}
+
+/// Every fully rated, scored album belonging to any of the given artist keys.
+fn artist_scored_albums(
+    connection: &Connection,
+    artist_keys: &BTreeSet<String>,
+) -> Result<ArtistPools, String> {
+    let mut pools = ArtistPools::new();
+    if artist_keys.is_empty() {
+        return Ok(pools);
+    }
+    let live = live_sql(connection);
+    let key_expr = crate::artist_identity::key_sql(connection, "a.album_artist_display");
+    let keys: Vec<&str> = artist_keys.iter().map(String::as_str).collect();
+    for chunk in keys.chunks(500) {
+        let placeholders = vec!["?"; chunk.len()].join(", ");
+        let sql = format!(
+            "SELECT a.id, {key_expr} AS artist_key, {score} FROM albums AS a{joins} \
+             WHERE ({key_expr}) IN ({placeholders}) AND ({complete})",
+            score = live.score,
+            joins = live.joins,
+            complete = live.complete,
+        );
+        let mut statement = connection
+            .prepare(&sql)
+            .map_err(|error| format!("Could not prepare the artist album ranks: {error}"))?;
+        let mut rows = statement
+            .query(params_from_iter(chunk.iter().copied()))
+            .map_err(|error| format!("Could not read the artist album ranks: {error}"))?;
+        while let Some(row) = rows
+            .next()
+            .map_err(|error| format!("Could not read the artist album ranks: {error}"))?
+        {
+            let decode = |error: rusqlite::Error| {
+                format!("Could not decode the artist album ranks: {error}")
+            };
+            let Some(score) = row.get::<_, Option<f64>>(2).map_err(decode)? else {
+                continue;
+            };
+            pools
+                .entry(row.get(1).map_err(decode)?)
+                .or_default()
+                .push((row.get(0).map_err(decode)?, score));
+        }
+    }
+    Ok(pools)
+}
+
+/// Sets `year_rank` (among the original year's fully rated albums in the same
+/// genre pool) and `artist_rank` (among the artist's fully rated albums, once
+/// at least one track is rated) on every album.
 pub(crate) fn attach(connection: &Connection, albums: &mut [AlbumSummary]) -> Result<(), String> {
     let years = albums
         .iter()
@@ -170,6 +302,16 @@ pub(crate) fn attach(connection: &Connection, albums: &mut [AlbumSummary]) -> Re
         .filter_map(rank_year)
         .collect::<BTreeSet<_>>();
     let pools = scored_albums(connection, &years)?;
+
+    let eligible_ids: Vec<&str> = albums
+        .iter()
+        .filter(|album| album.album_score.is_some() && album.rated_tracks > 0)
+        .map(|album| album.id.as_str())
+        .collect();
+    let album_artist_keys = artist_keys_for_albums(connection, &eligible_ids)?;
+    let artist_keys: BTreeSet<String> = album_artist_keys.values().cloned().collect();
+    let artist_pools = artist_scored_albums(connection, &artist_keys)?;
+
     for album in albums {
         album.year_rank = match (album.album_score, rank_year(album)) {
             (Some(score), Some(year)) => {
@@ -186,15 +328,31 @@ pub(crate) fn attach(connection: &Connection, albums: &mut [AlbumSummary]) -> Re
             }
             _ => None,
         };
+        album.artist_rank = match album.album_score {
+            Some(score) if album.rated_tracks > 0 => album_artist_keys.get(&album.id).map(|key| {
+                let higher = artist_pools
+                    .get(key)
+                    .map(|entries| {
+                        entries
+                            .iter()
+                            .filter(|(id, other)| *id != album.id && *other > score + 1e-9)
+                            .count()
+                    })
+                    .unwrap_or(0);
+                higher as u32 + 1
+            }),
+            _ => None,
+        };
     }
     Ok(())
 }
 
-/// Ranks for the given albums, read through this connection's live state.
-pub(crate) fn ranks_for_ids(
+/// Year and artist ranks for the given albums, read through this connection's
+/// live state.
+pub(crate) fn album_ranks_for_ids(
     connection: &Connection,
     album_ids: &[String],
-) -> Result<HashMap<String, Option<u32>>, String> {
+) -> Result<HashMap<String, AlbumRanks>, String> {
     if album_ids.is_empty() {
         return Ok(HashMap::new());
     }
@@ -203,9 +361,10 @@ pub(crate) fn ranks_for_ids(
     for chunk in album_ids.chunks(500) {
         let placeholders = vec!["?"; chunk.len()].join(", ");
         let sql = format!(
-            "SELECT a.id, a.year, {genre}, {score} FROM albums AS a{joins} WHERE a.id IN ({placeholders})",
+            "SELECT a.id, a.year, {genre}, {score}, COALESCE({rated}, 0) FROM albums AS a{joins} WHERE a.id IN ({placeholders})",
             genre = crate::live_genres::album_sql("a"),
             score = live.score,
+            rated = live.rated,
             joins = live.joins,
         );
         let mut statement = connection
@@ -218,6 +377,7 @@ pub(crate) fn ranks_for_ids(
                     original_year: row.get(1)?,
                     genre: row.get(2)?,
                     album_score: row.get(3)?,
+                    rated_tracks: row.get(4)?,
                     ..AlbumSummary::default()
                 })
             })
@@ -229,12 +389,29 @@ pub(crate) fn ranks_for_ids(
     attach(connection, &mut albums)?;
     let mut ranks = album_ids
         .iter()
-        .map(|id| (id.clone(), None))
+        .map(|id| (id.clone(), AlbumRanks::default()))
         .collect::<HashMap<_, _>>();
     for album in albums {
-        ranks.insert(album.id, album.year_rank);
+        ranks.insert(
+            album.id,
+            AlbumRanks {
+                year_rank: album.year_rank,
+                artist_rank: album.artist_rank,
+            },
+        );
     }
     Ok(ranks)
+}
+
+/// Year ranks for the given albums, read through this connection's live state.
+pub(crate) fn ranks_for_ids(
+    connection: &Connection,
+    album_ids: &[String],
+) -> Result<HashMap<String, Option<u32>>, String> {
+    Ok(album_ranks_for_ids(connection, album_ids)?
+        .into_iter()
+        .map(|(id, ranks)| (id, ranks.year_rank))
+        .collect())
 }
 
 #[cfg(test)]
@@ -243,20 +420,22 @@ mod tests {
 
     fn catalog() -> Connection {
         let connection = Connection::open_in_memory().unwrap();
+        crate::catalog::register_catalog_functions(&connection).unwrap();
         connection
             .execute_batch(
-                "CREATE TABLE albums (id TEXT PRIMARY KEY, year INTEGER, canonical_genre TEXT,
-                                      album_score REAL, total_tracks INTEGER, rated_tracks INTEGER);
+                "CREATE TABLE albums (id TEXT PRIMARY KEY, album_artist_display TEXT, year INTEGER,
+                                      canonical_genre TEXT, album_score REAL, total_tracks INTEGER,
+                                      rated_tracks INTEGER);
                  INSERT INTO albums VALUES
-                   ('pop-a', 2026, 'Synthpop', 8.0, 10, 10),
-                   ('pop-b', 2026, 'Rock', 9.5, 10, 10),
-                   ('pop-c', 2026, 'Rock', 9.5, 10, 10),
-                   ('pop-partial', 2026, 'Rock', 400.0, 10, 1),
-                   ('pop-old', 2025, 'Rock', 50.0, 10, 10),
-                   ('score-a', 2026, 'TV', 3.0, 10, 10),
-                   ('score-b', 2026, 'Video Game', 600.0, 10, 10),
-                   ('ost-a', 2026, 'Soundtrack', 1.0, 10, 10),
-                   ('unrated', 2026, 'Rock', NULL, 10, 0);",
+                   ('pop-a', 'Kim Wilde', 2026, 'Synthpop', 8.0, 10, 10),
+                   ('pop-b', 'Kim Wilde', 2026, 'Rock', 9.5, 10, 10),
+                   ('pop-c', 'Kim Wilde', 2026, 'Rock', 9.5, 10, 10),
+                   ('pop-partial', 'Kim Wilde', 2026, 'Rock', 400.0, 10, 1),
+                   ('pop-old', 'Kim Wilde', 2025, 'Rock', 50.0, 10, 10),
+                   ('score-a', 'Hans Zimmer', 2026, 'TV', 3.0, 10, 10),
+                   ('score-b', 'Hans Zimmer', 2026, 'Video Game', 600.0, 10, 10),
+                   ('ost-a', 'Hans Zimmer', 2026, 'Soundtrack', 1.0, 10, 10),
+                   ('unrated', 'Kim Wilde', 2026, 'Rock', NULL, 10, 0);",
             )
             .unwrap();
         crate::live_genres::create_empty_overlay(&connection).unwrap();
@@ -335,5 +514,48 @@ mod tests {
         assert_eq!(pool(Some("Soundtrack")), RankPool::Soundtrack);
         assert_eq!(pool(Some("Synthwave")), RankPool::General);
         assert_eq!(pool(None), RankPool::General);
+    }
+
+    #[test]
+    fn artist_ranks_span_years_and_genres_and_respect_rated_tracks() {
+        let connection = catalog();
+        let ranks = album_ranks_for_ids(
+            &connection,
+            &ids(&[
+                "pop-old",
+                "pop-b",
+                "pop-c",
+                "pop-a",
+                "pop-partial",
+                "unrated",
+                "score-b",
+                "score-a",
+                "ost-a",
+            ]),
+        )
+        .unwrap();
+        // Kim Wilde: pop-old (50) is #1, pop-b & pop-c (9.5) tie for #2, pop-a (8) is #4;
+        // pop-partial (400, 1/10) is provisional #1 without pushing pop-old down; unrated is None.
+        assert_eq!(ranks["pop-old"].artist_rank, Some(1));
+        assert_eq!(ranks["pop-b"].artist_rank, Some(2));
+        assert_eq!(ranks["pop-c"].artist_rank, Some(2));
+        assert_eq!(ranks["pop-a"].artist_rank, Some(4));
+        assert_eq!(ranks["pop-partial"].artist_rank, Some(1));
+        assert_eq!(ranks["unrated"].artist_rank, None);
+        // Hans Zimmer: Video Game, TV, and Soundtrack all rank together for the artist.
+        assert_eq!(ranks["score-b"].artist_rank, Some(1));
+        assert_eq!(ranks["score-a"].artist_rank, Some(2));
+        assert_eq!(ranks["ost-a"].artist_rank, Some(3));
+
+        // Finishing pop-partial pushes pop-old down to #2 for Kim Wilde.
+        connection
+            .execute_batch(
+                "CREATE TEMP TABLE aurora_live_album_rating_state (album_id TEXT, total_tracks INTEGER, rated_tracks INTEGER);
+                 INSERT INTO temp.aurora_live_album_rating_state VALUES ('pop-partial', 10, 10);",
+            )
+            .unwrap();
+        let after = album_ranks_for_ids(&connection, &ids(&["pop-partial", "pop-old"])).unwrap();
+        assert_eq!(after["pop-partial"].artist_rank, Some(1));
+        assert_eq!(after["pop-old"].artist_rank, Some(2));
     }
 }

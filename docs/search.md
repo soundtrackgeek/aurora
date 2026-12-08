@@ -67,6 +67,8 @@ In Charts, an album's **Open in Library** action opens a fresh exact album searc
 | `love:` | Loved-track count or range for the album | `love:1..3` |
 | `rank:` | The Rank shown on the album card, provisional or final: per album in Albums and Artists, the containing album's in Songs. See [Album Rank](#album-rank-rank-and-frank) | `rank:1`, `rank:..3` |
 | `frank:` | Final Rank only: like `rank:`, for albums with every track rated | `frank:1`, `frank:..10` |
+| `arank:` | The circled Artist Rank on the album cover, provisional or final, once at least one track is rated: per album in Albums and Artists, the containing album's in Songs. See [Artist Rank](#artist-rank-arank-and-afrank) | `arank:1`, `arank:..3` |
+| `afrank:` | Final Artist Rank only: like `arank:`, for albums with every track rated | `afrank:1`, `afrank:3..5`, `afrank:..3` |
 | `single:` | Official-single count or range: per album in Albums and Artists, per track in Songs (`singles:` is an alias) | `single:2..5` |
 | `genres:` | Number of genres in the genre tags as written: per album in Albums and Artists, per track in Songs. A single number is exact | `genres:2..` |
 | `sonic:` | Saved compatible audio analysis on a track | `sonic:yes`, `sonic:no` |
@@ -177,6 +179,8 @@ A `sort:` in the search replaces the **Sort** menu's choice while it is in the q
 | `sort:love..` / `sort:..love` | Love state | ✓ | — | — |
 | `sort:rank` / `sort:..rank` | Rank as the album card shows it, best / worst first; equal ranks by Album Score, highest first. `sort:rank..` is the same as `sort:rank`. See [Album Rank](#album-rank-rank-and-frank) | — | ✓ | — |
 | `sort:frank` / `sort:..frank` | Final Rank only, best / worst first; albums still being rated come last | — | ✓ | — |
+| `sort:arank` / `sort:..arank` | Artist Rank as the cover badge shows it, best / worst first; equal ranks by Album Score, highest first. `sort:arank..` is the same as `sort:arank`. See [Artist Rank](#artist-rank-arank-and-afrank) | — | ✓ | — |
+| `sort:afrank` / `sort:..afrank` | Final Artist Rank only, best / worst first; albums still being rated come last | — | ✓ | — |
 | `sort:az` / `sort:za` | Title A–Z / Z–A: the song title in Songs, the album title in Albums, the artist name in Artists | ✓ | ✓ | ✓ |
 | `sort:title az` / `sort:title za` | Same as `sort:az` / `sort:za` | ✓ | ✓ | ✓ |
 | `sort:album az` / `sort:album za` | Album title (`sort:albums` works too) | ✓ | ✓ | — |
@@ -284,6 +288,25 @@ An album matches when any of its tracks has the Disc Total, so an album whose tr
 Albums without an Album Score or an original year have no Rank. Equal scores share a rank (1, 2, 2, 4), so `frank:2` can match none and `frank:1` can match two albums of one year and pool. Bounds are positive whole numbers and inclusive. On Songs, `rank:` and `frank:` match the tracks of albums with that Rank.
 
 `sort:rank` orders Albums by the Rank number on the card: all #1 albums first, from every year and every pool, then the #2s, and so on. Inside one rank, the higher Album Score comes first. Albums without a Rank come last. `sort:frank` does the same with final ranks only, so albums still being rated come last with the unranked ones. Add a genre to stay in one pool, such as `genre:soundtrack sort:frank`, or `group:year sort:frank` to see each year's albums in order. `sort:..rank` and `sort:..frank` reverse the order and still put albums without a Rank last. Both sorts are available in Albums only.
+
+### Artist Rank: `arank:` and `afrank:`
+
+`arank:` searches the circled **Artist Rank** shown in the top-left corner of album covers: an album's place by Album Score among all fully rated albums from the same artist (across every year and genre). Albums with no rated tracks have no Artist Rank and show no badge.
+
+Like `rank:`, `arank:` includes **provisional** ranks (white badge) for albums with at least one rated track that are still being rated. Those albums are placed among the artist's fully rated albums without pushing finished albums down. `afrank:` (final artist rank) matches only albums with every track rated (green badge).
+
+| Search | Finds |
+| --- | --- |
+| `arank:1` | Every artist's #1 albums, including albums still being rated that currently lead the artist |
+| `afrank:1` | Every artist's settled #1 albums (100% rated) |
+| `afrank:3..5` | Albums ranked 3rd through 5th for their artist (100% rated) |
+| `afrank:..3` | Every artist's final top three albums |
+| `arank:1 AND NOT afrank:1..` | Albums still being rated that currently rank #1 for their artist |
+| `aartist:Hans Zimmer AND sort:afrank` | Hans Zimmer's albums ordered by final Artist Rank, with unfinished and unrated albums last |
+
+Equal scores share a rank (1, 2, 2, 4). Bounds are positive whole numbers and inclusive. On Songs, `arank:` and `afrank:` match the tracks of albums with that Artist Rank.
+
+`sort:arank` orders Albums by the cover's Artist Rank (best first, higher Album Score first on ties, unrated albums last), and `sort:afrank` orders by final Artist Rank only (putting albums still being rated last). `sort:..arank` and `sort:..afrank` reverse the order while still placing unranked albums last. Both sorts are available in Albums only.
 
 ### Chart status and ranks
 

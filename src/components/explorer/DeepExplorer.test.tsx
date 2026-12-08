@@ -585,6 +585,24 @@ describe("DeepExplorer", () => {
     expect(rank()).toHaveAttribute("title", expect.not.stringContaining("provisional"));
   });
 
+  it("shows circled artist rank on the cover: hidden when unrated, white when partial, green when complete", () => {
+    const unrated: ExplorerAlbum = { ...albums[0], ratedTracks: 0, artistRank: null };
+    const { rerender } = render(<DeepExplorer {...explorerProps({ view: "albums", albums: [unrated] })} />);
+    const badge = () => document.querySelector(".deep-explorer-album-artwork .deep-explorer-album-artist-rank");
+    expect(badge()).toBeNull();
+
+    const partial: ExplorerAlbum = { ...albums[0], ratedTracks: 3, artistRank: 2 };
+    rerender(<DeepExplorer {...explorerProps({ view: "albums", albums: [partial] })} />);
+    expect(badge()).toHaveTextContent("2");
+    expect(badge()).not.toHaveClass("is-complete");
+    expect(badge()).toHaveAttribute("title", expect.stringContaining("provisional"));
+
+    rerender(<DeepExplorer {...explorerProps({ view: "albums", albums: [{ ...partial, ratedTracks: partial.totalTracks }] })} />);
+    expect(badge()).toHaveTextContent("2");
+    expect(badge()).toHaveClass("is-complete");
+    expect(badge()).toHaveAttribute("title", expect.not.stringContaining("provisional"));
+  });
+
   it("shows two-decimal Album Rating and Album Score together on album cards and detail", () => {
     render(
       <DeepExplorer

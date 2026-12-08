@@ -1129,6 +1129,11 @@ enum ExtendedSearchField {
     /// album's.
     Rank,
     FinalRank,
+    /// `arank:` is the circled artist Rank on the album cover, provisional or
+    /// final, and `afrank:` only a final one (see `album_rank`); on Songs, the
+    /// containing album's.
+    ArtistRank,
+    FinalArtistRank,
     /// `rename:yes` finds albums with the rename icon, whose folder or track
     /// files a rename would change (see `library_naming`); on Songs, their tracks.
     Rename,
@@ -1489,6 +1494,12 @@ fn parse_search_field(value: &str) -> Option<CatalogSearchField> {
         )),
         "rank" => Some(CatalogSearchField::Extended(ExtendedSearchField::Rank)),
         "frank" => Some(CatalogSearchField::Extended(ExtendedSearchField::FinalRank)),
+        "arank" => Some(CatalogSearchField::Extended(
+            ExtendedSearchField::ArtistRank,
+        )),
+        "afrank" => Some(CatalogSearchField::Extended(
+            ExtendedSearchField::FinalArtistRank,
+        )),
         "rename" => Some(CatalogSearchField::Extended(ExtendedSearchField::Rename)),
         "disc" => Some(CatalogSearchField::Extended(ExtendedSearchField::DiscTotal)),
         "bb" => Some(CatalogSearchField::Extended(ExtendedSearchField::Billboard)),
@@ -1746,17 +1757,21 @@ fn extended_search_predicate(
             )
         });
     }
-    if matches!(field, Rank | FinalRank) {
-        let rank = if *field == Rank {
-            "ranked.album_rank"
-        } else {
-            "ranked.final_rank"
+    if matches!(field, Rank | FinalRank | ArtistRank | FinalArtistRank) {
+        let (rank, query) = match field {
+            Rank => ("ranked.album_rank", crate::album_rank::ranks_sql()),
+            FinalRank => ("ranked.final_rank", crate::album_rank::ranks_sql()),
+            ArtistRank => ("ranked.artist_rank", crate::album_rank::artist_ranks_sql()),
+            FinalArtistRank => (
+                "ranked.final_artist_rank",
+                crate::album_rank::artist_ranks_sql(),
+            ),
+            _ => unreachable!(),
         };
         let condition = range(rank, params);
         let column = if album { "id" } else { "album_id" };
         return Some(format!(
-            "{alias}.{column} IN (SELECT ranked.album_id FROM ({}) AS ranked WHERE {condition})",
-            crate::album_rank::ranks_sql()
+            "{alias}.{column} IN (SELECT ranked.album_id FROM ({query}) AS ranked WHERE {condition})"
         ));
     }
     if album && matches!(field, Ti | Nt) {

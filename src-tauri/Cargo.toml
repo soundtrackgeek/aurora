@@ -1,6 +1,6 @@
 [package]
 name = "aurora"
-version = "0.84.1"
+version = "0.85.0"
 description = "A fast, local-first explorer for a personal music universe"
 authors = ["JÃƒÂ¸rn Tillnes"]
 edition = "2024"

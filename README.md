@@ -1,5 +1,9 @@
 # Aurora
 
+## Artist Rank on covers, search, and sort
+
+Aurora **0.85.0** shows a circled **Artist Rank** in the top-left corner of album covers: each album's place by Album Score among all albums from the same artist (across every year and genre). It stays hidden when no tracks are rated yet, shows in white while the album is still being rated (placed among the artist's fully rated albums without pushing finished albums down), turns green once every track is rated, and updates live as you rate tracks. Search with `arank:` (provisional or final) and `afrank:` (100% rated only), including ranges like `afrank:3..5` and `afrank:..3`, and sort Albums with `sort:arank` / `sort:..arank` and `sort:afrank` / `sort:..afrank` (such as `aartist:Hans Zimmer AND sort:afrank`). Aurora NG **0.34.0** supports the same cover badge, search fields, and sorts. See `docs/search.md`.
+
 ## Search and group by TMDB score credits
 
 Aurora **0.84.0** searches and groups movie and TV scores using Music Library's imported TMDB credits (`actor:`, `director:`, `writer:`, `screenplay:`, `creator:`, and `book:yes` / `book:no`). Try `actor:sylvester stallone`, `director:scott`, `writer:"george lucas"`, `screenplay:akiva goldsman`, `creator:greg berlanti`, or `book:yes`. Add `group:actor`, `group:director`, `group:writer`, `group:screenplay`, `group:creator`, or `group:book` to organize Albums or Songs under headings by top-billed credit or book-adaptation status. Aurora NG **0.32.0** supports the same fields and groupings (documented in `AGENTS.md` in **0.84.1** to also tag Aurora NG releases). See `docs/search.md`.

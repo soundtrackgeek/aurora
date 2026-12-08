@@ -240,6 +240,8 @@ export interface AlbumSummary {
   albumScore: number | null;
   /** Place by Album Score among the original year's fully rated albums in the same genre pool. */
   yearRank?: number | null;
+  /** Place by Album Score among the artist's fully rated albums, shown on the cover once at least one track is rated. */
+  artistRank?: number | null;
   formats?: string[];
   avgBitrateKbps?: number | null;
   naming?: AlbumNamingCheck;
@@ -582,8 +584,26 @@ export function withAlbumYearRanks<T extends AlbumSummary>(albums: readonly T[])
   });
 }
 
+function albumArtistRankKey(album: Pick<AlbumSummary, "artist" | "artistId">): string {
+  return album.artistId?.trim() || album.artist.trim().toLowerCase() || "unknown";
+}
+
+/** Competition ranks (1, 2, 2, 4) by Album Score among the artist's fully rated albums, once at least one track is rated. */
+export function withAlbumArtistRanks<T extends AlbumSummary>(albums: readonly T[]): T[] {
+  return albums.map((album) => {
+    if (album.albumScore === null || album.ratedTracks <= 0) return { ...album, artistRank: null };
+    const artistKey = albumArtistRankKey(album);
+    const higher = albums.filter((other) => other.id !== album.id
+      && albumArtistRankKey(other) === artistKey
+      && other.albumScore !== null
+      && other.totalTracks > 0 && other.ratedTracks >= other.totalTracks
+      && other.albumScore > album.albumScore! + 1e-9).length;
+    return { ...album, artistRank: higher + 1 };
+  });
+}
+
 function browserAlbumSummaries(): AlbumSummary[] {
-  return withAlbumYearRanks(browserAlbumSummaryRows());
+  return withAlbumArtistRanks(withAlbumYearRanks(browserAlbumSummaryRows()));
 }
 
 function browserAlbumSummaryRows(): AlbumSummary[] {
@@ -795,6 +815,11 @@ export async function loadAlbumDetail(albumId: string, options: { localOnly?: bo
   return invoke<AlbumDetail>("album_detail", { albumId, localOnly: options.localOnly ?? false });
 }
 
+export interface AlbumRanks {
+  yearRank: number | null;
+  artistRank: number | null;
+}
+
 /** Current year ranks for albums on screen, keyed by album ID. */
 export async function loadAlbumYearRanks(albumIds: readonly string[]): Promise<Record<string, number | null>> {
   if (albumIds.length === 0) return {};
@@ -805,6 +830,18 @@ export async function loadAlbumYearRanks(albumIds: readonly string[]): Promise<R
       .map((album) => [album.id, album.yearRank ?? null]));
   }
   return invoke<Record<string, number | null>>("album_year_ranks", { albumIds: [...albumIds] });
+}
+
+/** Current year and artist ranks for albums on screen, keyed by album ID. */
+export async function loadAlbumRanks(albumIds: readonly string[]): Promise<Record<string, AlbumRanks>> {
+  if (albumIds.length === 0) return {};
+  if (!isTauriRuntime()) {
+    const wanted = new Set(albumIds);
+    return Object.fromEntries(browserAlbumSummaries()
+      .filter((album) => wanted.has(album.id))
+      .map((album) => [album.id, { yearRank: album.yearRank ?? null, artistRank: album.artistRank ?? null }]));
+  }
+  return invoke<Record<string, AlbumRanks>>("album_ranks", { albumIds: [...albumIds] });
 }
 
 export async function loadAlbumPopularity(albumId: string): Promise<AlbumPopularity> {

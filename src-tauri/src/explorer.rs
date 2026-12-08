@@ -141,6 +141,13 @@ pub(crate) enum AlbumSort {
     /// Final Rank only (`sort:frank`); albums still being rated come last.
     FinalRankAsc,
     FinalRankDesc,
+    /// Artist Rank on the album cover, best first (`sort:arank`), provisional
+    /// ones included; see `ARTIST_RANK_SORT_EXPRESSION`.
+    ArtistRankAsc,
+    ArtistRankDesc,
+    /// Final Artist Rank only (`sort:afrank`); albums still being rated come last.
+    FinalArtistRankAsc,
+    FinalArtistRankDesc,
     Random,
 }
 
@@ -190,6 +197,9 @@ pub(crate) struct AlbumSummary {
     pub(crate) album_score: Option<f64>,
     /// Place by Album Score among the original year's albums in the same genre pool.
     pub(crate) year_rank: Option<u32>,
+    /// Place by Album Score among the artist's fully rated albums, shown on the cover
+    /// once at least one track is rated.
+    pub(crate) artist_rank: Option<u32>,
     pub(crate) formats: Vec<String>,
     pub(crate) avg_bitrate_kbps: Option<f64>,
     /// Whether the folder and track files follow the tags; set on Albums view pages.
@@ -1133,6 +1143,7 @@ fn map_album_row(row: &Row<'_>) -> rusqlite::Result<AlbumSummary> {
         rating: effective_rating.map(|rating| rating / 20.0),
         album_score: row.get(9)?,
         year_rank: None,
+        artist_rank: None,
         formats: match row.as_ref().column_index("formats") {
             Ok(index) => row
                 .get::<_, Option<String>>(index)?
@@ -1262,6 +1273,30 @@ fn album_sort(sort: AlbumSort) -> SortDefinition<'static> {
             descending: true,
             cursor_kind: CursorKind::NullableInteger,
         },
+        AlbumSort::ArtistRankAsc => SortDefinition {
+            cursor_tag: "album-artist-rank-asc",
+            expression: ARTIST_RANK_SORT_EXPRESSION,
+            descending: false,
+            cursor_kind: CursorKind::NullableInteger,
+        },
+        AlbumSort::ArtistRankDesc => SortDefinition {
+            cursor_tag: "album-artist-rank-desc",
+            expression: ARTIST_RANK_SORT_EXPRESSION,
+            descending: true,
+            cursor_kind: CursorKind::NullableInteger,
+        },
+        AlbumSort::FinalArtistRankAsc => SortDefinition {
+            cursor_tag: "album-final-artist-rank-asc",
+            expression: FINAL_ARTIST_RANK_SORT_EXPRESSION,
+            descending: false,
+            cursor_kind: CursorKind::NullableInteger,
+        },
+        AlbumSort::FinalArtistRankDesc => SortDefinition {
+            cursor_tag: "album-final-artist-rank-desc",
+            expression: FINAL_ARTIST_RANK_SORT_EXPRESSION,
+            descending: true,
+            cursor_kind: CursorKind::NullableInteger,
+        },
     }
 }
 
@@ -1272,6 +1307,11 @@ fn album_sort(sort: AlbumSort) -> SortDefinition<'static> {
 const RANK_SORT_EXPRESSION: &str = "(SELECT rank_order.rank_key FROM temp.aurora_album_ranks AS rank_order WHERE rank_order.album_id = a.id)";
 /// The same for `sort:frank`, NULL until every track is rated.
 const FINAL_RANK_SORT_EXPRESSION: &str = "(SELECT rank_order.final_rank_key FROM temp.aurora_album_ranks AS rank_order WHERE rank_order.album_id = a.id)";
+/// One integer per album for `sort:arank`: artist Rank in the billions, less the
+/// Album Score in thousandths, NULL until at least one track is rated.
+const ARTIST_RANK_SORT_EXPRESSION: &str = "(SELECT rank_order.rank_key FROM temp.aurora_album_artist_ranks AS rank_order WHERE rank_order.album_id = a.id)";
+/// The same for `sort:afrank`, NULL until every track is rated.
+const FINAL_ARTIST_RANK_SORT_EXPRESSION: &str = "(SELECT rank_order.final_rank_key FROM temp.aurora_album_artist_ranks AS rank_order WHERE rank_order.album_id = a.id)";
 
 /// Materializes every album's Rank for one `sort:rank` or `sort:frank` page,
 /// from the connection's live ratings, so the sort reads an indexed table per row.
@@ -1294,6 +1334,30 @@ fn prepare_album_ranks(connection: &Connection) -> Result<(), String> {
         .pragma_update(None, "query_only", query_only)
         .map_err(|error| error.to_string())?;
     result.map_err(|error| format!("Could not rank the albums: {error}"))
+}
+
+/// Materializes every album's Artist Rank for one `sort:arank` or `sort:afrank`
+/// page, from the connection's live ratings, so the sort reads an indexed table.
+fn prepare_album_artist_ranks(connection: &Connection) -> Result<(), String> {
+    let query_only: bool = connection
+        .pragma_query_value(None, "query_only", |row| row.get(0))
+        .map_err(|error| error.to_string())?;
+    connection
+        .pragma_update(None, "query_only", false)
+        .map_err(|error| error.to_string())?;
+    let ranks_sql =
+        crate::artist_identity::project_sql(connection, &crate::album_rank::artist_ranks_sql());
+    let result = connection.execute_batch(&format!(
+        "CREATE TEMP TABLE IF NOT EXISTS aurora_album_artist_ranks (album_id TEXT PRIMARY KEY, rank_key INTEGER NOT NULL, final_rank_key INTEGER) WITHOUT ROWID;
+         DELETE FROM temp.aurora_album_artist_ranks;
+         INSERT INTO temp.aurora_album_artist_ranks (album_id, rank_key, final_rank_key)
+         SELECT album_id, artist_rank * 1000000000 - score_key, final_artist_rank * 1000000000 - score_key
+         FROM (SELECT *, MIN(999999999, MAX(0, CAST(ROUND(album_score * 1000) AS INTEGER))) AS score_key FROM ({ranks_sql}));"
+    ));
+    connection
+        .pragma_update(None, "query_only", query_only)
+        .map_err(|error| error.to_string())?;
+    result.map_err(|error| format!("Could not rank the albums by artist: {error}"))
 }
 
 fn album_page_from_connection(
@@ -1352,6 +1416,16 @@ fn album_page_from_connection(
         )
     ) {
         prepare_album_ranks(connection)?;
+    } else if matches!(
+        sort_choice,
+        Some(
+            AlbumSort::ArtistRankAsc
+                | AlbumSort::ArtistRankDesc
+                | AlbumSort::FinalArtistRankAsc
+                | AlbumSort::FinalArtistRankDesc
+        )
+    ) {
+        prepare_album_artist_ranks(connection)?;
     }
     let mut params = Vec::<Value>::new();
     let origin_key = crate::artist_identity::key_sql(connection, "a.album_artist_display");
@@ -1917,6 +1991,19 @@ pub(crate) fn load_album_year_ranks(
     let connection = open_catalog(&default_catalog_path()?)?;
     crate::catalog::attach_local_aurora_state(&connection, store)?;
     crate::album_rank::ranks_for_ids(&connection, &album_ids)
+}
+
+/// Fresh year and artist ranks for albums already on screen, read through saved rating edits.
+pub(crate) fn load_album_ranks(
+    album_ids: Vec<String>,
+    store: &StateStore,
+) -> Result<std::collections::HashMap<String, crate::album_rank::AlbumRanks>, String> {
+    if album_ids.len() > 2_000 {
+        return Err("Too many albums to rank at once.".to_owned());
+    }
+    let connection = open_catalog(&default_catalog_path()?)?;
+    crate::catalog::attach_local_aurora_state(&connection, store)?;
+    crate::album_rank::album_ranks_for_ids(&connection, &album_ids)
 }
 
 pub(crate) fn load_artist_detail(
@@ -3891,6 +3978,159 @@ mod tests {
                 &connection,
                 TrackPageRequest {
                     search: Some("sort:rank".to_owned()),
+                    ..TrackPageRequest::default()
+                },
+                None,
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn artist_rank_search_and_sort_follow_cover_badge_rules() {
+        let connection = fixture();
+        connection
+            .execute_batch(
+                "DELETE FROM tracks;
+                 DELETE FROM albums;
+                 INSERT INTO albums (id, album, album_artist_display, release_year, year,
+                     canonical_genre, total_tracks, rated_tracks, rating_completeness,
+                     loved_tracks, total_seconds, album_score, effective_album_rating)
+                 VALUES
+                   ('hz1', 'Inception', 'Hans Zimmer', 2010, 2010, 'Sci-Fi', 10, 10, 1.0, 0, 3000, 95.0, 90),
+                   ('hz2', 'Interstellar', 'Hans Zimmer', 2014, 2014, 'Sci-Fi', 10, 10, 1.0, 0, 3000, 80.0, 85),
+                   ('hz3', 'Dune', 'Hans Zimmer', 2021, 2021, 'Drama', 10, 10, 1.0, 0, 3000, 70.0, 80),
+                   ('hz4', 'Gladiator', 'Hans Zimmer', 2000, 2000, 'Soundtrack', 10, 10, 1.0, 0, 3000, 60.0, 75),
+                   ('hz5', 'The Rock', 'Hans Zimmer', 1996, 1996, 'Action', 10, 10, 1.0, 0, 3000, 50.0, 70),
+                   ('hz_wip', 'Dune Part Two', 'Hans Zimmer', 2024, 2024, 'Sci-Fi', 10, 3, 0.3, 0, 3000, 120.0, 100),
+                   ('hz_zero', 'Unrated', 'Hans Zimmer', 2025, 2025, 'Drama', 10, 0, 0.0, 0, 3000, 99.0, NULL),
+                   ('kw1', 'Select', 'Kim Wilde', 1982, 1982, 'Synthpop', 10, 10, 1.0, 0, 2400, 40.0, 80),
+                   ('kw_wip', 'Close', 'Kim Wilde', 1988, 1988, 'Synthpop', 10, 2, 0.2, 0, 2400, 65.0, 90);
+                 INSERT INTO tracks (id, import_run_id, album_id, title, display_artist, album_artist_display,
+                     album, release_year, year, canonical_genre, file_path, filename,
+                     time_seconds, normalized_rating, love)
+                 VALUES
+                   (1, 1, 'hz1', 'Time', 'Hans Zimmer', 'Hans Zimmer', 'Inception', 2010, 2010, 'Sci-Fi', 'M:\\HZ', '01.mp3', 275, 100, ''),
+                   (2, 1, 'hz2', 'Cornfield Chase', 'Hans Zimmer', 'Hans Zimmer', 'Interstellar', 2014, 2014, 'Sci-Fi', 'M:\\HZ', '02.mp3', 126, 100, ''),
+                   (3, 1, 'hz3', 'Paul''s Dream', 'Hans Zimmer', 'Hans Zimmer', 'Dune', 2021, 2021, 'Drama', 'M:\\HZ', '03.mp3', 423, 80, ''),
+                   (4, 1, 'hz4', 'Now We Are Free', 'Hans Zimmer', 'Hans Zimmer', 'Gladiator', 2000, 2000, 'Soundtrack', 'M:\\HZ', '04.mp3', 254, 80, ''),
+                   (5, 1, 'hz5', 'Hummell', 'Hans Zimmer', 'Hans Zimmer', 'The Rock', 1996, 1996, 'Action', 'M:\\HZ', '05.mp3', 385, 80, ''),
+                   (6, 1, 'hz_wip', 'Beginnings', 'Hans Zimmer', 'Hans Zimmer', 'Dune Part Two', 2024, 2024, 'Sci-Fi', 'M:\\HZ', '06.mp3', 180, 100, ''),
+                   (7, 1, 'hz_zero', 'Silence', 'Hans Zimmer', 'Hans Zimmer', 'Unrated', 2025, 2025, 'Drama', 'M:\\HZ', '07.mp3', 180, NULL, ''),
+                   (8, 1, 'kw1', 'View from a Bridge', 'Kim Wilde', 'Kim Wilde', 'Select', 1982, 1982, 'Synthpop', 'M:\\KW', '01.mp3', 210, 80, ''),
+                   (9, 1, 'kw_wip', 'You Came', 'Kim Wilde', 'Kim Wilde', 'Close', 1988, 1988, 'Synthpop', 'M:\\KW', '02.mp3', 240, 100, '');
+                 DELETE FROM album_search_fts;
+                 INSERT INTO album_search_fts (album_id, album, album_artist_display, canonical_genre, publisher)
+                 SELECT id, album, album_artist_display, canonical_genre, '' FROM albums;
+                 DELETE FROM track_search_fts;
+                 INSERT INTO track_search_fts (track_id, album_id, title, display_artist, album_artist_display, album, canonical_genre, publisher)
+                 SELECT CAST(id AS TEXT), album_id, title, display_artist, album_artist_display, album, canonical_genre, '' FROM tracks;",
+            )
+            .unwrap();
+
+        let album_ids = |search: &str, page_size: Option<u16>| -> Vec<String> {
+            let mut ids = Vec::new();
+            let mut cursor = None;
+            loop {
+                let page = album_page_from_connection(
+                    &connection,
+                    AlbumPageRequest {
+                        search: Some(search.to_owned()),
+                        page_size,
+                        cursor,
+                        ..AlbumPageRequest::default()
+                    },
+                )
+                .unwrap_or_else(|error| panic!("{search}: {error}"));
+                ids.extend(page.items.into_iter().map(|album| album.id));
+                cursor = page.next_cursor;
+                if cursor.is_none() {
+                    return ids;
+                }
+            }
+        };
+        let sorted = |mut ids: Vec<String>| {
+            ids.sort();
+            ids
+        };
+
+        assert_eq!(sorted(album_ids("afrank:1", None)), ["hz1", "kw1"]);
+        assert_eq!(
+            sorted(album_ids("afrank:3..5", None)),
+            ["hz3", "hz4", "hz5"]
+        );
+        assert_eq!(
+            sorted(album_ids("afrank:..3", None)),
+            ["hz1", "hz2", "hz3", "kw1"]
+        );
+        assert_eq!(
+            sorted(album_ids("arank:1", None)),
+            ["hz1", "hz_wip", "kw1", "kw_wip"]
+        );
+        assert!(!album_ids("arank:1..", None).contains(&"hz_zero".to_owned()));
+
+        // Every album's cover artist_rank agrees with arank:.
+        for album in album_page_from_connection(&connection, AlbumPageRequest::default())
+            .unwrap()
+            .items
+        {
+            match album.artist_rank {
+                Some(rank) => assert!(
+                    album_ids(&format!("arank:{rank}"), None).contains(&album.id),
+                    "{} shows artist rank {rank}",
+                    album.id
+                ),
+                None => assert!(!album_ids("arank:1..", None).contains(&album.id)),
+            }
+        }
+
+        // aartist:Hans Zimmer AND sort:afrank (with and without paging).
+        let hz_final = ["hz1", "hz2", "hz3", "hz4", "hz5", "hz_wip", "hz_zero"];
+        assert_eq!(
+            album_ids("aartist:\"Hans Zimmer\" AND sort:afrank", None),
+            hz_final
+        );
+        assert_eq!(
+            album_ids("aartist:\"Hans Zimmer\" AND sort:afrank", Some(2)),
+            hz_final
+        );
+        assert_eq!(
+            album_ids("aartist:\"Hans Zimmer\" AND sort:..afrank", Some(3)),
+            ["hz5", "hz4", "hz3", "hz2", "hz1", "hz_zero", "hz_wip"]
+        );
+        let hz_all = ["hz_wip", "hz1", "hz2", "hz3", "hz4", "hz5", "hz_zero"];
+        assert_eq!(
+            album_ids("aartist:\"Hans Zimmer\" AND sort:arank", Some(2)),
+            hz_all
+        );
+        assert_eq!(
+            album_ids("aartist:\"Hans Zimmer\" AND sort:..arank", Some(3)),
+            ["hz5", "hz4", "hz3", "hz2", "hz1", "hz_wip", "hz_zero"]
+        );
+
+        // On Songs, afrank: matches the containing album's artist rank; sort:afrank is Albums only.
+        let songs = track_page_from_connection(
+            &connection,
+            TrackPageRequest {
+                search: Some("afrank:2".to_owned()),
+                ..TrackPageRequest::default()
+            },
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            songs
+                .items
+                .iter()
+                .map(|track| track.title.as_str())
+                .collect::<Vec<_>>(),
+            ["Cornfield Chase"]
+        );
+        assert!(
+            track_page_from_connection(
+                &connection,
+                TrackPageRequest {
+                    search: Some("sort:afrank".to_owned()),
                     ..TrackPageRequest::default()
                 },
                 None,

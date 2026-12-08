@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { albumRankPool, withAlbumYearRanks, type AlbumSummary } from "./library";
+import { albumRankPool, withAlbumArtistRanks, withAlbumYearRanks, type AlbumSummary } from "./library";
 
 function album(id: string, originalYear: number | null, genre: string, albumScore: number | null, rating = 3): AlbumSummary {
   return {
@@ -47,5 +47,31 @@ describe("album year ranks", () => {
     expect(albumRankPool(" drama ")).toBe("scores");
     expect(albumRankPool("Soundtrack")).toBe("soundtrack");
     expect(albumRankPool(null)).toBe("general");
+  });
+
+  it("ranks albums by artist across years and genres, only once a track is rated", () => {
+    const zimmer = (id: string, year: number | null, genre: string, score: number | null, ratedTracks = 10): AlbumSummary => ({
+      ...album(id, year, genre, score),
+      artist: "Hans Zimmer",
+      ratedTracks,
+    });
+    const ranks = Object.fromEntries(withAlbumArtistRanks([
+      zimmer("hz1", 2010, "Sci-Fi", 95),
+      zimmer("hz2", 2000, "Soundtrack", 80),
+      zimmer("hz3", null, "Drama", 80),
+      zimmer("hz4", 1996, "Action", 50),
+      zimmer("hz-wip", 2024, "Sci-Fi", 120, 3),
+      zimmer("hz-unrated", 2025, "Drama", 99, 0),
+      { ...album("other", 2024, "Pop", 10), artist: "Kim Wilde" },
+    ]).map((entry) => [entry.id, entry.artistRank]));
+    expect(ranks).toEqual({
+      hz1: 1,
+      hz2: 2,
+      hz3: 2,
+      hz4: 4,
+      "hz-wip": 1,
+      "hz-unrated": null,
+      other: 1,
+    });
   });
 });

@@ -134,6 +134,8 @@ export interface ExplorerAlbum {
   albumScore: number | null;
   /** Place by Album Score among the original year's fully rated albums in the same genre pool. */
   yearRank?: number | null;
+  /** Place by Album Score among the artist's fully rated albums, shown on the cover once at least one track is rated. */
+  artistRank?: number | null;
   naming?: AlbumNamingCheck;
 }
 
@@ -400,6 +402,24 @@ function AlbumArtwork({ album, detail = false }: { album: ExplorerAlbum; detail?
           <AudioLines aria-hidden="true" />
         </>
       )}
+      <AlbumArtistRankBadge album={album} />
+    </span>
+  );
+}
+
+/** Circled artist rank in the top-left corner of the album cover: white while provisional, green once 100% rated. */
+function AlbumArtistRankBadge({ album }: { album: ExplorerAlbum }) {
+  const rank = album.artistRank ?? null;
+  if (rank === null || album.ratedTracks <= 0) return null;
+  const complete = album.totalTracks > 0 && album.ratedTracks >= album.totalTracks;
+  const label = `Artist Rank ${rank} by Album Score among fully rated albums by ${album.artist}${complete ? "" : " (provisional until every track is rated)"}`;
+  return (
+    <span
+      className={`deep-explorer-album-artist-rank${complete ? " is-complete" : ""}`}
+      aria-label={label}
+      title={label}
+    >
+      {rank}
     </span>
   );
 }

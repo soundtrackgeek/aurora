@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.85.0] - 2026-12-08
+
+### Added
+
+- **Circled Artist Rank on album covers**: the top-left corner of album covers now shows the album's place by Album Score among all albums from the same artist (across all years and genres), matching Aurora NG 0.34.0. It stays hidden until at least one track is rated, appears in white while provisional (placed among the artist's fully rated albums without pushing finished albums down) and in green once every track is rated, and updates live as ratings change.
+- **Search and sort by Artist Rank**: search Albums, Songs (the containing album), and Artists with `arank:` (provisional or final) and `afrank:` (final 100%-rated albums only), including ranges such as `afrank:3..5` and `afrank:..3`. Sort Albums with `sort:arank`, `sort:..arank`, `sort:afrank`, and `sort:..afrank` (for example `aartist:Hans Zimmer AND sort:afrank`).
+
 ## [0.84.1] - 2026-12-01
 
 ### Changed

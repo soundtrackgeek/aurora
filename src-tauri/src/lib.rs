@@ -701,6 +701,19 @@ async fn album_year_ranks(
 }
 
 #[tauri::command]
+async fn album_ranks(
+    app: AppHandle,
+    album_ids: Vec<String>,
+) -> Result<std::collections::HashMap<String, album_rank::AlbumRanks>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let store = app.state::<StateStore>();
+        explorer::load_album_ranks(album_ids, &store)
+    })
+    .await
+    .map_err(|error| format!("The album rank worker stopped unexpectedly: {error}"))?
+}
+
+#[tauri::command]
 async fn album_popularity(app: AppHandle, album_id: String) -> Result<AlbumPopularity, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let store = app.state::<StateStore>();
@@ -2616,6 +2629,7 @@ pub fn run() {
             explore_artists,
             album_detail,
             album_year_ranks,
+            album_ranks,
             album_popularity,
             track_popularity,
             delete_album_track,

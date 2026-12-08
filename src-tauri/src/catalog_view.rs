@@ -42,6 +42,16 @@ pub(crate) enum ViewSort {
     FinalRank {
         descending: bool,
     },
+    /// The album's Rank among its artist's albums, 1 first, provisional ranks
+    /// included; equal ranks by Album Score, highest first. Albums without any
+    /// rated tracks come last.
+    ArtistRank {
+        descending: bool,
+    },
+    /// The same with final artist ranks only: albums still being rated come last.
+    FinalArtistRank {
+        descending: bool,
+    },
     /// The item's own title: the song title in Songs, the album title in Albums.
     Title {
         descending: bool,
@@ -175,7 +185,7 @@ pub(crate) struct CatalogView {
     pub(crate) group: Option<CatalogGroup>,
 }
 
-const SORT_HELP: &str = "Use sort:random, sort:year.., sort:..year, sort:ryear.., sort:added.., sort:rating.., sort:rank, sort:frank, sort:az, sort:za, sort:title az, sort:album az, sort:aartist za or sort:vibe.";
+const SORT_HELP: &str = "Use sort:random, sort:year.., sort:..year, sort:ryear.., sort:added.., sort:rating.., sort:rank, sort:frank, sort:arank, sort:afrank, sort:az, sort:za, sort:title az, sort:album az, sort:aartist za or sort:vibe.";
 const GROUP_HELP: &str = "Use group:genre, group:aartist, group:artist, group:album, group:publisher, group:country, group:year, group:ryear, group:decade, group:love, group:ar, group:sound, group:actor, group:director, group:writer, group:screenplay, group:creator or group:book.";
 
 /// Fields that order by a number and take `name..` / `..name`.
@@ -190,6 +200,8 @@ fn numeric_sort(name: &str, descending: bool) -> Option<ViewSort> {
         "love" => ViewSort::Love { descending },
         "rank" => ViewSort::Rank { descending },
         "frank" => ViewSort::FinalRank { descending },
+        "arank" => ViewSort::ArtistRank { descending },
+        "afrank" => ViewSort::FinalArtistRank { descending },
         _ => return None,
     })
 }
@@ -212,9 +224,11 @@ fn parse_sort(value: &str, direction: Option<bool>) -> Result<ViewSort, String> 
         "" => return Err(format!("sort: needs a value. {SORT_HELP}")),
         "random" => return Ok(ViewSort::Random),
         "vibe" => return Ok(ViewSort::Vibe),
-        // Best first, the same as `sort:rank..` and `sort:frank..`.
+        // Best first, the same as `sort:rank..`, `sort:frank..`, `sort:arank..` and `sort:afrank..`.
         "rank" => return Ok(ViewSort::Rank { descending: false }),
         "frank" => return Ok(ViewSort::FinalRank { descending: false }),
+        "arank" => return Ok(ViewSort::ArtistRank { descending: false }),
+        "afrank" => return Ok(ViewSort::FinalArtistRank { descending: false }),
         "az" => return Ok(ViewSort::Title { descending: false }),
         "za" => return Ok(ViewSort::Title { descending: true }),
         _ => {}
@@ -369,6 +383,8 @@ fn sort_name(sort: ViewSort) -> &'static str {
         ViewSort::Love { .. } => "love",
         ViewSort::Rank { .. } => "rank",
         ViewSort::FinalRank { .. } => "frank",
+        ViewSort::ArtistRank { .. } => "arank",
+        ViewSort::FinalArtistRank { .. } => "afrank",
         ViewSort::Title { .. } => "title",
         ViewSort::Album { .. } => "album",
         ViewSort::AlbumArtist { .. } => "aartist",
@@ -424,7 +440,10 @@ pub(crate) fn track_sort(sort: ViewSort) -> Result<TrackSort, String> {
         ),
         // The explorer orders by the vibe score itself (`vibe_sort`).
         ViewSort::Vibe => TrackSort::default(),
-        other @ (ViewSort::Rank { .. } | ViewSort::FinalRank { .. }) => {
+        other @ (ViewSort::Rank { .. }
+        | ViewSort::FinalRank { .. }
+        | ViewSort::ArtistRank { .. }
+        | ViewSort::FinalArtistRank { .. }) => {
             return Err(unavailable("Songs", other));
         }
     })
@@ -461,6 +480,16 @@ pub(crate) fn album_sort(sort: ViewSort) -> Result<AlbumSort, String> {
             descending,
             AlbumSort::FinalRankAsc,
             AlbumSort::FinalRankDesc,
+        ),
+        ViewSort::ArtistRank { descending } => pick(
+            descending,
+            AlbumSort::ArtistRankAsc,
+            AlbumSort::ArtistRankDesc,
+        ),
+        ViewSort::FinalArtistRank { descending } => pick(
+            descending,
+            AlbumSort::FinalArtistRankAsc,
+            AlbumSort::FinalArtistRankDesc,
         ),
         // The explorer orders by the vibe score itself (`vibe_sort`).
         ViewSort::Vibe => AlbumSort::default(),
@@ -850,6 +879,34 @@ mod tests {
         assert_eq!(
             album_sort(ViewSort::FinalRank { descending: true }).unwrap(),
             AlbumSort::FinalRankDesc
+        );
+        assert_eq!(
+            album_sort(ViewSort::ArtistRank { descending: false }).unwrap(),
+            AlbumSort::ArtistRankAsc
+        );
+        assert_eq!(
+            album_sort(ViewSort::ArtistRank { descending: true }).unwrap(),
+            AlbumSort::ArtistRankDesc
+        );
+        assert_eq!(
+            album_sort(ViewSort::FinalArtistRank { descending: false }).unwrap(),
+            AlbumSort::FinalArtistRankAsc
+        );
+        assert_eq!(
+            album_sort(ViewSort::FinalArtistRank { descending: true }).unwrap(),
+            AlbumSort::FinalArtistRankDesc
+        );
+        assert!(track_sort(ViewSort::ArtistRank { descending: false }).is_err());
+        assert!(track_sort(ViewSort::FinalArtistRank { descending: false }).is_err());
+        assert_eq!(
+            split_catalog_view("aartist:Hans Zimmer AND sort:afrank").unwrap(),
+            (
+                "aartist:Hans Zimmer".to_owned(),
+                CatalogView {
+                    sort: Some(ViewSort::FinalArtistRank { descending: false }),
+                    group: None,
+                }
+            )
         );
         assert_eq!(
             artist_sort(ViewSort::Title { descending: true }).unwrap(),
