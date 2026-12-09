@@ -150,11 +150,16 @@ impl NativeBackgroundTasks {
             Ok(())
         })?;
 
-        // Fills the `disc:` search cache from the files, a few seconds at a time.
+        // Fills the `disc:` search cache from the files in brief slices, yielding to foreground work.
         let disc_app = app.clone();
         let mut disc_scanner = crate::disc_totals::Scanner::default();
-        self.schedule("aurora-disc-totals", Duration::from_secs(2), move || {
-            disc_scanner.run_slice(&disc_app.state::<StateStore>(), Duration::from_secs(3))
+        self.schedule("aurora-disc-totals", Duration::from_secs(5), move || {
+            let coordinator = disc_app.state::<LibrarySyncCoordinator>();
+            disc_scanner.run_slice(
+                &disc_app.state::<StateStore>(),
+                Duration::from_secs(1),
+                || coordinator.foreground_busy(),
+            )
         })?;
 
         let tags_app = app.clone();
@@ -164,12 +169,15 @@ impl NativeBackgroundTasks {
             "aurora-tag-reconciliation",
             Duration::from_secs(5),
             move || {
+                let coordinator = tags_app.state::<LibrarySyncCoordinator>();
+                if coordinator.foreground_busy() {
+                    return Ok(());
+                }
                 let store = tags_app.state::<StateStore>();
                 let revision = catalog::completed_import_revision().ok();
                 if !pacer.should_run(&revision, store.tag_overlay_signature()?, Instant::now()) {
                     return Ok(());
                 }
-                let coordinator = tags_app.state::<LibrarySyncCoordinator>();
                 let projection_token = coordinator.reserve_background_projection_token();
                 let service = tags_app
                     .state::<TagState>()
@@ -273,7 +281,9 @@ impl NativeBackgroundTasks {
 
         // Sound descriptors follow Music Library's CLAP results. The first pass
         // reads every embedding (about 1 GB per million tracks), so it waits
-        // until startup has settled; later passes only read new rows.
+        // until startup has settled; later passes only read new rows and ignore
+        // metadata-only tag syncs.
+        let sound_app = app.clone();
         let started = Instant::now();
         self.schedule(
             "aurora-sound-descriptors",
@@ -282,13 +292,20 @@ impl NativeBackgroundTasks {
                 if started.elapsed() < SOUND_DESCRIPTOR_DELAY {
                     return Ok(());
                 }
+                let coordinator = sound_app.state::<LibrarySyncCoordinator>();
+                if coordinator.foreground_busy() {
+                    return Ok(());
+                }
                 let catalog = catalog::default_catalog_path()?;
                 if !catalog.is_file() {
                     return Ok(());
                 }
-                let revision = catalog::completed_import_revision()?;
+                let revision = catalog::structural_import_revision()?;
                 let cache = crate::mcp::app_data_dir()?.join(crate::sound_descriptors::FILE_NAME);
-                crate::sound_descriptors::refresh(&cache, &catalog, &revision).map(|_| ())
+                crate::sound_descriptors::refresh_cancellable(&cache, &catalog, &revision, || {
+                    coordinator.foreground_busy()
+                })
+                .map(|_| ())
             },
         )?;
         Ok(())

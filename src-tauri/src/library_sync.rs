@@ -111,11 +111,28 @@ impl LibrarySyncReport {
     }
 }
 
+struct ActiveCounter<'a>(&'a AtomicUsize);
+
+impl<'a> ActiveCounter<'a> {
+    fn enter(counter: &'a AtomicUsize) -> Self {
+        counter.fetch_add(1, Ordering::SeqCst);
+        Self(counter)
+    }
+}
+
+impl Drop for ActiveCounter<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
 pub(crate) struct LibrarySyncCoordinator {
     edit_gate: Mutex<()>,
     bridge_gate: Mutex<()>,
     background_gate: Mutex<()>,
     foreground_waiters: AtomicUsize,
+    active_tag_edits: AtomicUsize,
+    active_bridge_work: AtomicUsize,
     next_projection_token: AtomicU64,
     /// The Music Library build seen last, so its file is only compared in memory.
     seen_music_library_build: Mutex<Option<String>>,
@@ -128,6 +145,8 @@ impl Default for LibrarySyncCoordinator {
             bridge_gate: Mutex::new(()),
             background_gate: Mutex::new(()),
             foreground_waiters: AtomicUsize::new(0),
+            active_tag_edits: AtomicUsize::new(0),
+            active_bridge_work: AtomicUsize::new(0),
             next_projection_token: AtomicU64::new(1),
             seen_music_library_build: Mutex::new(None),
         }
@@ -154,6 +173,17 @@ impl LibrarySyncCoordinator {
         self.serialize_projection_epoch(operation)
     }
 
+    /// True while a foreground tag edit, rename, or Music Library bridge call is running.
+    pub(crate) fn foreground_busy(&self) -> bool {
+        self.active_tag_edits.load(Ordering::SeqCst) > 0
+            || self.active_bridge_work.load(Ordering::SeqCst) > 0
+    }
+
+    /// True while a foreground tag-edit batch holds the edit gate.
+    pub(crate) fn tag_edit_active(&self) -> bool {
+        self.active_tag_edits.load(Ordering::SeqCst) > 0
+    }
+
     /// Reserves a delivery token before background reconciliation starts. Foreground edits that
     /// begin later receive newer tokens without waiting for the background worker to finish.
     pub(crate) fn reserve_background_projection_token(&self) -> u64 {
@@ -161,6 +191,7 @@ impl LibrarySyncCoordinator {
     }
 
     fn serialize_projection_epoch<T>(&self, operation: impl FnOnce() -> T) -> (T, u64) {
+        let _active = ActiveCounter::enter(&self.active_tag_edits);
         let _guard = self
             .edit_gate
             .lock()
@@ -225,7 +256,23 @@ impl LibrarySyncCoordinator {
     }
 
     pub(crate) fn retry_one(&self, app: &AppHandle) -> LibrarySyncReport {
-        self.run(app, &[])
+        // Never sync a folder mid-batch while a foreground album tag edit is still writing MP3s.
+        if self.tag_edit_active() {
+            let store = app.state::<StateStore>();
+            let catalog_sync = match store.library_folder_sync_counts() {
+                Ok((retryable, blocked)) if retryable > 0 => {
+                    CatalogSync::pending(retryable, blocked, None)
+                }
+                Ok((_, blocked)) if blocked > 0 => CatalogSync::blocked(blocked, None),
+                Ok(_) => CatalogSync::synced(),
+                Err(_) => CatalogSync::pending(1, 0, None),
+            };
+            return LibrarySyncReport {
+                catalog_sync,
+                completed_directories: HashSet::new(),
+            };
+        }
+        self.run(app, &[], false)
     }
 
     pub(crate) fn sync_directories(
@@ -233,7 +280,7 @@ impl LibrarySyncCoordinator {
         app: &AppHandle,
         directories: &[String],
     ) -> LibrarySyncReport {
-        self.run(app, directories)
+        self.run(app, directories, true)
     }
 
     /// A retry the user asked for: it waits for a running background pass instead of
@@ -243,7 +290,7 @@ impl LibrarySyncCoordinator {
             .background_gate
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        self.run_locked(app, &[directory.to_owned()], true, false)
+        self.run_locked(app, &[directory.to_owned()], true, false, true)
     }
 
     /// Syncs one album the user reviewed in the library auto-tagger: Music Library may take
@@ -257,10 +304,15 @@ impl LibrarySyncCoordinator {
             .background_gate
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        self.run_locked(app, &[directory.to_owned()], true, true)
+        self.run_locked(app, &[directory.to_owned()], true, true, true)
     }
 
-    fn run(&self, app: &AppHandle, priority_directories: &[String]) -> LibrarySyncReport {
+    fn run(
+        &self,
+        app: &AppHandle,
+        priority_directories: &[String],
+        allow_during_tag_edit: bool,
+    ) -> LibrarySyncReport {
         // A second polling worker must not repeat a target already being processed.
         let Ok(_worker) = self.background_gate.try_lock() else {
             return LibrarySyncReport {
@@ -268,10 +320,17 @@ impl LibrarySyncCoordinator {
                 completed_directories: HashSet::new(),
             };
         };
-        self.run_locked(app, priority_directories, false, false)
+        self.run_locked(
+            app,
+            priority_directories,
+            false,
+            false,
+            allow_during_tag_edit,
+        )
     }
 
     pub(crate) fn serialize_bridge_work<T>(&self, operation: impl FnOnce() -> T) -> T {
+        let _active = ActiveCounter::enter(&self.active_bridge_work);
         self.foreground_waiters.fetch_add(1, Ordering::SeqCst);
         let _guard = self
             .bridge_gate
@@ -281,8 +340,17 @@ impl LibrarySyncCoordinator {
         operation()
     }
 
+    #[cfg(test)]
     fn background_bridge_work<T>(
         &self,
+        operation: impl FnOnce() -> Result<T, String>,
+    ) -> Result<T, String> {
+        self.background_bridge_work_with_policy(false, operation)
+    }
+
+    fn background_bridge_work_with_policy<T>(
+        &self,
+        allow_during_tag_edit: bool,
         operation: impl FnOnce() -> Result<T, String>,
     ) -> Result<T, String> {
         let _guard = match self.bridge_gate.try_lock() {
@@ -292,7 +360,9 @@ impl LibrarySyncCoordinator {
                 return Err("Aurora background sync yielded to a foreground operation".to_owned());
             }
         };
-        if self.foreground_waiters.load(Ordering::SeqCst) > 0 {
+        if self.foreground_waiters.load(Ordering::SeqCst) > 0
+            || (!allow_during_tag_edit && self.tag_edit_active())
+        {
             return Err("Aurora background sync yielded to a foreground operation".to_owned());
         }
         // Release the bridge after this single request, including between exact-file retries.
@@ -323,6 +393,7 @@ impl LibrarySyncCoordinator {
         priority_directories: &[String],
         requested_by_user: bool,
         reviewed_album: bool,
+        allow_during_tag_edit: bool,
     ) -> LibrarySyncReport {
         let store = app.state::<StateStore>();
         self.reopen_blocked_after_music_library_update(&store);
@@ -389,7 +460,7 @@ impl LibrarySyncCoordinator {
                     if requested_by_user {
                         self.serialize_bridge_work(synchronize)
                     } else {
-                        self.background_bridge_work(synchronize)
+                        self.background_bridge_work_with_policy(allow_during_tag_edit, synchronize)
                     }
                 })
             },
@@ -1060,5 +1131,51 @@ mod tests {
 
         let background_token = background.join().expect("background reconciliation");
         assert!(background_token < edit_token);
+    }
+
+    #[test]
+    fn background_sync_yields_while_tag_edit_is_active_and_tracks_foreground_busy() {
+        let coordinator = Arc::new(LibrarySyncCoordinator::default());
+        assert!(!coordinator.foreground_busy());
+        assert!(!coordinator.tag_edit_active());
+
+        let inside_edit = Arc::new(Barrier::new(2));
+        let release_edit = Arc::new(Barrier::new(2));
+        let worker = {
+            let coordinator = Arc::clone(&coordinator);
+            let inside_edit = Arc::clone(&inside_edit);
+            let release_edit = Arc::clone(&release_edit);
+            thread::spawn(move || {
+                coordinator.serialize_tag_edit(|| {
+                    inside_edit.wait();
+                    release_edit.wait();
+                });
+            })
+        };
+
+        inside_edit.wait();
+        assert!(coordinator.foreground_busy());
+        assert!(coordinator.tag_edit_active());
+        let yielded = coordinator.background_bridge_work(|| Ok::<(), String>(()));
+        assert!(
+            yielded.is_err(),
+            "background sync must yield during tag edit"
+        );
+        assert!(
+            coordinator
+                .background_bridge_work_with_policy(true, || Ok::<(), String>(()))
+                .is_ok(),
+            "in-edit deletion sync is still allowed"
+        );
+        release_edit.wait();
+        worker.join().expect("edit worker");
+
+        assert!(!coordinator.foreground_busy());
+        assert!(!coordinator.tag_edit_active());
+        assert!(
+            coordinator
+                .background_bridge_work(|| Ok::<(), String>(()))
+                .is_ok()
+        );
     }
 }

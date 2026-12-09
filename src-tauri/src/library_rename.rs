@@ -23,6 +23,8 @@ use tauri::{AppHandle, Manager};
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct TrackRelocation {
     pub(crate) old_key: String,
+    pub(crate) old_directory: String,
+    pub(crate) old_filename: String,
     pub(crate) new_key: String,
     pub(crate) new_directory: String,
     pub(crate) new_filename: String,
@@ -34,6 +36,8 @@ impl TrackRelocation {
         let (new_directory, new_filename) = split_path(to_path)?;
         Ok(Self {
             old_key: normalize_track_key(&old_directory, &old_filename),
+            old_directory,
+            old_filename,
             new_key: normalize_track_key(&new_directory, &new_filename),
             new_directory,
             new_filename,
@@ -312,6 +316,11 @@ fn follow_relocation(
     }
     if let Err(error) = file_observations::forget_relocated(&store, moves) {
         warnings.push(format!("Aurora could not clear its file checks: {error}"));
+    }
+    if let Err(error) = crate::disc_totals::relocate_tracks(moves) {
+        warnings.push(format!(
+            "Aurora could not move its Disc Total cache entries: {error}"
+        ));
     }
     if let Some(waveforms) = app.try_state::<Mutex<crate::waveform::WaveformStore>>()
         && let Ok(waveforms) = waveforms.lock()

@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.85.1] - 2026-12-09
+
+### Fixed
+
+- **Sound descriptor background I/O storms after tag edits**: `aurora-sound-descriptors` now tracks structural catalog imports (track/album additions and removals) instead of rebuilding on every metadata-only tag sync, only runs schema initialization once, yields immediately during foreground tag edits or Music Library bridge calls, and computes album rollups via three sequential scans joined in memory instead of a three-database nested-loop SQL join against the multi-gigabyte catalog.
+- **Mid-batch Music Library sync race during album tag saves**: background `aurora-library-sync` retries now wait until active foreground tag edits release the edit gate, preventing premature mid-batch `syncExistingFolders` runs that forced duplicate syncs before album renames.
+- **Disc Total background scan contention**: `aurora-disc-totals` now runs in gentler slices (`1s` every `5s`), pauses immediately during foreground tag edits or bridge operations (along with `aurora-tag-reconciliation`), skips opening databases while resting, skips re-reading unchanged pending/blocked folders every 10 seconds, remembers completed catalog fill revisions across restarts, uses prepared lookups, and updates cached paths immediately on album renames.
+
 ## [0.85.0] - 2026-12-08
 
 ### Added

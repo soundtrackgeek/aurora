@@ -21,6 +21,7 @@
 use music_sonic_core::PROFILE;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use serde::Deserialize;
+use sha2::{Digest, Sha256};
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
@@ -302,21 +303,21 @@ fn open_cache(path: &Path) -> Result<Connection, String> {
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .map_err(|error| error.to_string())?;
     if version != SCHEMA_VERSION {
-        c.execute_batch(
-            "DROP TABLE IF EXISTS sound_meta; DROP TABLE IF EXISTS sound_audio; DROP TABLE IF EXISTS sound_albums; DROP TABLE IF EXISTS sound_album_vectors; DROP TABLE IF EXISTS sound_queries;",
-        )
-        .map_err(|error| error.to_string())?;
+        c.execute_batch(&format!(
+            "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;
+            DROP TABLE IF EXISTS sound_meta; DROP TABLE IF EXISTS sound_audio; DROP TABLE IF EXISTS sound_albums; DROP TABLE IF EXISTS sound_album_vectors; DROP TABLE IF EXISTS sound_queries;
+            CREATE TABLE IF NOT EXISTS sound_meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS sound_audio(audio_hash TEXT PRIMARY KEY, mask INTEGER NOT NULL, top INTEGER) WITHOUT ROWID;
+            CREATE TABLE IF NOT EXISTS sound_albums(album_id TEXT PRIMARY KEY, tracks INTEGER NOT NULL, mask INTEGER NOT NULL, top INTEGER) WITHOUT ROWID;
+            CREATE TABLE IF NOT EXISTS sound_album_vectors(album_id TEXT PRIMARY KEY, vector BLOB NOT NULL);
+            CREATE TABLE IF NOT EXISTS sound_queries(query TEXT NOT NULL, model TEXT NOT NULL, embedding BLOB NOT NULL, PRIMARY KEY(query, model));
+            PRAGMA user_version={SCHEMA_VERSION};"
+        ))
+        .map_err(|error| format!("Could not prepare the sound descriptor cache: {error}"))?;
+    } else {
+        c.execute_batch("PRAGMA synchronous=NORMAL;")
+            .map_err(|error| format!("Could not configure the sound descriptor cache: {error}"))?;
     }
-    c.execute_batch(&format!(
-        "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;
-        CREATE TABLE IF NOT EXISTS sound_meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
-        CREATE TABLE IF NOT EXISTS sound_audio(audio_hash TEXT PRIMARY KEY, mask INTEGER NOT NULL, top INTEGER) WITHOUT ROWID;
-        CREATE TABLE IF NOT EXISTS sound_albums(album_id TEXT PRIMARY KEY, tracks INTEGER NOT NULL, mask INTEGER NOT NULL, top INTEGER) WITHOUT ROWID;
-        CREATE TABLE IF NOT EXISTS sound_album_vectors(album_id TEXT PRIMARY KEY, vector BLOB NOT NULL);
-        CREATE TABLE IF NOT EXISTS sound_queries(query TEXT NOT NULL, model TEXT NOT NULL, embedding BLOB NOT NULL, PRIMARY KEY(query, model));
-        PRAGMA user_version={SCHEMA_VERSION};"
-    ))
-    .map_err(|error| format!("Could not prepare the sound descriptor cache: {error}"))?;
     let model = model();
     let identity = format!("{}|{}", model.version, model.clap_model);
     if meta(&c, "model")?.as_deref() != Some(identity.as_str()) {
@@ -398,11 +399,26 @@ pub(crate) struct RefreshReport {
 
 /// Brings the cache up to date with Music Library's embeddings and catalog.
 /// Does nothing until the catalog, its analysis and its CLAP results exist.
+#[cfg(test)]
 pub(crate) fn refresh(
     cache: &Path,
     catalog: &Path,
     revision: &str,
 ) -> Result<RefreshReport, String> {
+    refresh_cancellable(cache, catalog, revision, || false)
+}
+
+/// Like [`refresh`], but checks `should_pause` before and during heavy scans
+/// so foreground tag edits or bridge operations never contend with background I/O.
+pub(crate) fn refresh_cancellable(
+    cache: &Path,
+    catalog: &Path,
+    revision: &str,
+    should_pause: impl Fn() -> bool,
+) -> Result<RefreshReport, String> {
+    if should_pause() {
+        return Ok(RefreshReport::default());
+    }
     let directory = catalog.parent().ok_or("Catalog directory missing")?;
     let clap_path = directory.join(CLAP_FILE);
     let analysis_path = directory.join(ANALYSIS_FILE);
@@ -436,6 +452,9 @@ pub(crate) fn refresh(
         )
         .map_err(|error| error.to_string())?;
     loop {
+        if should_pause() {
+            return Ok(report);
+        }
         let rows = read
             .query_map(params![last, model.clap_model, BATCH], |row| {
                 Ok((
@@ -483,6 +502,9 @@ pub(crate) fn refresh(
     }
     drop(read);
 
+    if should_pause() {
+        return Ok(report);
+    }
     let analysis = open_read_only(&analysis_path)?;
     let bindings: (i64, i64) = analysis
         .query_row(
@@ -500,8 +522,13 @@ pub(crate) fn refresh(
     if rollups_current && !vectors_due {
         return Ok(report);
     }
-    let albums = album_tracks(catalog, &analysis_path, cache)?;
+    let Some(albums) = album_tracks(catalog, &analysis, &c, &should_pause)? else {
+        return Ok(report);
+    };
     if !rollups_current {
+        if should_pause() {
+            return Ok(report);
+        }
         let transaction = c
             .unchecked_transaction()
             .map_err(|error| error.to_string())?;
@@ -525,7 +552,12 @@ pub(crate) fn refresh(
         report.albums = Some(albums.ids.len());
     }
     if vectors_due {
-        let vectors = album_vectors(&clap, &albums)?;
+        let Some(vectors) = album_vectors(&clap, &albums, &should_pause)? else {
+            return Ok(report);
+        };
+        if should_pause() {
+            return Ok(report);
+        }
         let transaction = c
             .unchecked_transaction()
             .map_err(|error| error.to_string())?;
@@ -562,6 +594,20 @@ fn hash_key(hash: &str) -> u64 {
     std::hash::BuildHasherDefault::<std::hash::DefaultHasher>::default().hash_one(hash)
 }
 
+/// 128-bit digest for exact in-memory joins without holding millions of strings.
+fn key_128(parts: &[&[u8]]) -> [u8; 16] {
+    let mut hasher = Sha256::new();
+    for (index, part) in parts.iter().enumerate() {
+        if index > 0 {
+            // 0xff never appears in UTF-8, so field boundaries are unambiguous.
+            hasher.update([0xff]);
+        }
+        hasher.update(part);
+    }
+    let digest = hasher.finalize();
+    digest[..16].try_into().expect("SHA-256 is 32 bytes")
+}
+
 /// Each album's descriptor counts, and which audio belongs to which album.
 struct AlbumTracks {
     ids: Vec<String>,
@@ -570,12 +616,15 @@ struct AlbumTracks {
     audio: Vec<(u64, u32)>,
 }
 
+type AlbumVectors = Vec<(String, Vec<u8>)>;
+
 /// Every album's embedding averaged over its tracks, as half floats: its dot
 /// product with a description is the mean of its tracks' scores.
 fn album_vectors(
     clap: &Connection,
     albums: &AlbumTracks,
-) -> Result<Vec<(String, Vec<u8>)>, String> {
+    should_pause: &impl Fn() -> bool,
+) -> Result<Option<AlbumVectors>, String> {
     let mut sums = vec![0f32; albums.ids.len() * DIMENSIONS];
     let mut counts = vec![0u32; albums.ids.len()];
     let table = half_table();
@@ -585,7 +634,12 @@ fn album_vectors(
     let mut rows = statement
         .query([&model().clap_model])
         .map_err(|error| error.to_string())?;
+    let mut seen: usize = 0;
     while let Some(row) = rows.next().map_err(|error| error.to_string())? {
+        seen += 1;
+        if seen.is_multiple_of(4096) && should_pause() {
+            return Ok(None);
+        }
         let bytes = row
             .get_ref(1)
             .and_then(|value| value.as_blob().map_err(Into::into))
@@ -611,20 +665,22 @@ fn album_vectors(
             }
         }
     }
-    Ok(albums
-        .ids
-        .iter()
-        .enumerate()
-        .filter(|(index, _)| counts[*index] > 0)
-        .map(|(index, id)| {
-            let count = counts[index] as f32;
-            let mean: Vec<f32> = sums[index * DIMENSIONS..(index + 1) * DIMENSIONS]
-                .iter()
-                .map(|total| total / count)
-                .collect();
-            (id.clone(), to_f16_bytes(&mean))
-        })
-        .collect())
+    Ok(Some(
+        albums
+            .ids
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| counts[*index] > 0)
+            .map(|(index, id)| {
+                let count = counts[index] as f32;
+                let mean: Vec<f32> = sums[index * DIMENSIONS..(index + 1) * DIMENSIONS]
+                    .iter()
+                    .map(|total| total / count)
+                    .collect();
+                (id.clone(), to_f16_bytes(&mean))
+            })
+            .collect(),
+    ))
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -637,59 +693,161 @@ struct AlbumRollup {
 /// Counts each album's tracks per descriptor. An album carries a descriptor
 /// when at least `album_share` of its described tracks do; its top descriptor
 /// is the one the most tracks carry (the earlier label on a tie).
-fn album_tracks(catalog: &Path, analysis: &Path, cache: &Path) -> Result<AlbumTracks, String> {
-    let c = open_read_only(catalog)?;
-    for (path, name) in [(analysis, "sonic"), (cache, "sound")] {
-        c.execute(
-            &format!("ATTACH DATABASE ?1 AS {name}"),
-            [path.to_string_lossy().as_ref()],
-        )
-        .map_err(|error| error.to_string())?;
+///
+/// Each database is scanned sequentially and joined in memory rather than via a
+/// cross-database SQLite nested-loop join, which otherwise triggers over a
+/// million random table-page fetches against the multi-gigabyte catalog.
+fn album_tracks(
+    catalog: &Path,
+    analysis: &Connection,
+    cache: &Connection,
+    should_pause: &impl Fn() -> bool,
+) -> Result<Option<AlbumTracks>, String> {
+    let mut audio_masks: HashMap<[u8; 16], u32> = HashMap::new();
+    {
+        let mut statement = cache
+            .prepare("SELECT audio_hash, mask FROM sound_audio")
+            .map_err(|error| error.to_string())?;
+        let mut rows = statement.query([]).map_err(|error| error.to_string())?;
+        let mut seen: usize = 0;
+        while let Some(row) = rows.next().map_err(|error| error.to_string())? {
+            seen += 1;
+            if seen.is_multiple_of(8192) && should_pause() {
+                return Ok(None);
+            }
+            let hash = row
+                .get_ref(0)
+                .and_then(|value| value.as_str().map_err(Into::into))
+                .map_err(|error| error.to_string())?;
+            let mask: u32 = row.get(1).map_err(|error| error.to_string())?;
+            audio_masks.insert(key_128(&[hash.as_bytes()]), mask);
+        }
     }
+    if audio_masks.is_empty() {
+        return Ok(Some(AlbumTracks {
+            ids: Vec::new(),
+            rollups: Vec::new(),
+            audio: Vec::new(),
+        }));
+    }
+
+    let mut described_tracks: Vec<([u8; 16], u64, u32)> = Vec::new();
+    {
+        let mut statement = analysis
+            .prepare("SELECT directory, filename, audio_hash FROM sonic_tracks WHERE profile = ?1")
+            .map_err(|error| error.to_string())?;
+        let mut rows = statement
+            .query([PROFILE])
+            .map_err(|error| error.to_string())?;
+        let mut seen: usize = 0;
+        while let Some(row) = rows.next().map_err(|error| error.to_string())? {
+            seen += 1;
+            if seen.is_multiple_of(8192) && should_pause() {
+                return Ok(None);
+            }
+            let hash = row
+                .get_ref(2)
+                .and_then(|value| value.as_str().map_err(Into::into))
+                .map_err(|error| error.to_string())?;
+            let Some(&mask) = audio_masks.get(&key_128(&[hash.as_bytes()])) else {
+                continue;
+            };
+            let directory = row
+                .get_ref(0)
+                .and_then(|value| value.as_str().map_err(Into::into))
+                .map_err(|error| error.to_string())?;
+            let filename = row
+                .get_ref(1)
+                .and_then(|value| value.as_str().map_err(Into::into))
+                .map_err(|error| error.to_string())?;
+            described_tracks.push((
+                key_128(&[directory.as_bytes(), filename.as_bytes()]),
+                hash_key(hash),
+                mask,
+            ));
+        }
+    }
+    drop(audio_masks);
+    if should_pause() {
+        return Ok(None);
+    }
+    described_tracks.sort_unstable_by_key(|entry| entry.0);
+
+    let c = open_read_only(catalog)?;
     let labels = model().labels.len();
     let mut index: HashMap<String, u32> = HashMap::new();
     let mut ids = Vec::new();
     let mut counts: Vec<(u32, Vec<u32>)> = Vec::new();
     let mut audio = Vec::new();
-    let mut rows = c
-        .prepare(
-            "SELECT t.album_id, d.mask, s.audio_hash FROM tracks AS t
-             JOIN sonic.sonic_tracks AS s ON s.directory = t.file_path AND s.filename = t.filename AND s.profile = ?1
-             JOIN sound.sound_audio AS d ON d.audio_hash = s.audio_hash
-             WHERE t.album_id IS NOT NULL",
-        )
-        .map_err(|error| error.to_string())?;
-    let mut query = rows.query([PROFILE]).map_err(|error| error.to_string())?;
-    while let Some(row) = query.next().map_err(|error| error.to_string())? {
-        let album: String = row.get(0).map_err(|error| error.to_string())?;
-        let mask: u32 = row.get(1).map_err(|error| error.to_string())?;
-        let hash = row
-            .get_ref(2)
-            .and_then(|value| value.as_str().map_err(Into::into))
+    {
+        let mut statement = c
+            .prepare(
+                "SELECT file_path, filename, album_id FROM tracks
+                 WHERE album_id IS NOT NULL AND file_path IS NOT NULL AND filename IS NOT NULL",
+            )
             .map_err(|error| error.to_string())?;
-        let position = *index.entry(album).or_insert_with_key(|album| {
-            ids.push(album.clone());
-            counts.push((0, vec![0; labels]));
-            (ids.len() - 1) as u32
-        });
-        audio.push((hash_key(hash), position));
-        let entry = &mut counts[position as usize];
-        entry.0 += 1;
-        for (label, count) in entry.1.iter_mut().enumerate() {
-            *count += (mask >> label) & 1;
+        let mut rows = statement.query([]).map_err(|error| error.to_string())?;
+        let mut seen: usize = 0;
+        while let Some(row) = rows.next().map_err(|error| error.to_string())? {
+            seen += 1;
+            if seen.is_multiple_of(8192) && should_pause() {
+                return Ok(None);
+            }
+            let directory = row
+                .get_ref(0)
+                .and_then(|value| value.as_str().map_err(Into::into))
+                .map_err(|error| error.to_string())?;
+            let filename = row
+                .get_ref(1)
+                .and_then(|value| value.as_str().map_err(Into::into))
+                .map_err(|error| error.to_string())?;
+            let path = key_128(&[directory.as_bytes(), filename.as_bytes()]);
+            let start = described_tracks.partition_point(|entry| entry.0 < path);
+            if described_tracks
+                .get(start)
+                .is_none_or(|entry| entry.0 != path)
+            {
+                continue;
+            }
+            let album = row
+                .get_ref(2)
+                .and_then(|value| value.as_str().map_err(Into::into))
+                .map_err(|error| error.to_string())?;
+            let position = match index.get(album) {
+                Some(&position) => position,
+                None => {
+                    let position = ids.len() as u32;
+                    let owned = album.to_owned();
+                    ids.push(owned.clone());
+                    index.insert(owned, position);
+                    counts.push((0, vec![0; labels]));
+                    position
+                }
+            };
+            let entry = &mut counts[position as usize];
+            for &(_, audio_hash_key, mask) in described_tracks[start..]
+                .iter()
+                .take_while(|item| item.0 == path)
+            {
+                audio.push((audio_hash_key, position));
+                entry.0 += 1;
+                for (label, count) in entry.1.iter_mut().enumerate() {
+                    *count += (mask >> label) & 1;
+                }
+            }
         }
     }
     audio.sort_unstable();
     audio.dedup();
     let share = model().album_share;
-    Ok(AlbumTracks {
+    Ok(Some(AlbumTracks {
         ids,
         rollups: counts
             .iter()
             .map(|(tracks, per_label)| rollup(*tracks, per_label, share))
             .collect(),
         audio,
-    })
+    }))
 }
 
 fn rollup(tracks: u32, per_label: &[u32], share: f64) -> AlbumRollup {
@@ -1071,6 +1229,20 @@ pub(crate) mod tests {
         let report = refresh(&cache, &dir.path().join("music-library.sqlite3"), "r").unwrap();
         assert_eq!(report, RefreshReport::default());
         assert!(!cache.exists());
+    }
+
+    #[test]
+    fn refresh_cancellable_skips_work_while_paused() {
+        let (_dir, catalog, cache) = fixture();
+        let report = refresh_cancellable(&cache, &catalog, "r1", || true).unwrap();
+        assert_eq!(report, RefreshReport::default());
+        assert!(!cache.exists());
+
+        // Once unpaused, it builds the cache cleanly.
+        let report = refresh_cancellable(&cache, &catalog, "r1", || false).unwrap();
+        assert_eq!(report.tracks, 6);
+        assert_eq!(report.albums, Some(2));
+        assert_eq!(report.vectors, Some(2));
     }
 
     /// The fixture catalog opened like a search: analysis as `sonic`, then the cache.

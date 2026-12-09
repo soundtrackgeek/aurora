@@ -1,5 +1,9 @@
 # Aurora
 
+## Faster album tag saves and quieter background scans
+
+Aurora **0.85.1** fixes multi-minute slowdowns when saving tags across an album and syncing to Music Library: background sound-descriptor rollups now ignore metadata-only tag syncs and join the catalog sequentially in memory instead of running a cross-database random-I/O join, background folder sync waits until active foreground tag edits finish writing every track, and the background Disc Total scanner yields to foreground edits/bridge work, skips unchanged pending targets, and remembers completed catalog passes.
+
 ## Artist Rank on covers, search, and sort
 
 Aurora **0.85.0** shows a circled **Artist Rank** in the top-left corner of album covers: each album's place by Album Score among all albums from the same artist (across every year and genre). It stays hidden when no tracks are rated yet, shows in white while the album is still being rated (placed among the artist's fully rated albums without pushing finished albums down), turns green once every track is rated, and updates live as you rate tracks. Search with `arank:` (provisional or final) and `afrank:` (100% rated only), including ranges like `afrank:3..5` and `afrank:..3`, and sort Albums with `sort:arank` / `sort:..arank` and `sort:afrank` / `sort:..afrank` (such as `aartist:Hans Zimmer AND sort:afrank`). Aurora NG **0.34.0** supports the same cover badge, search fields, and sorts. See `docs/search.md`.

@@ -621,6 +621,58 @@ pub(crate) fn completed_import_revision() -> Result<String, String> {
     completed_import_revision_for_connection(&connection)
 }
 
+/// Identifies the latest completed import that changed track or album membership
+/// (additions or removals). Metadata-only tag syncs and in-place renames leave
+/// this revision unchanged, so caches keyed on album membership do not rebuild
+/// on every tag edit.
+pub(crate) fn structural_import_revision_for_connection(
+    connection: &Connection,
+) -> Result<String, String> {
+    let query = connection.query_row(
+        r#"
+        WITH structural AS (
+          SELECT id, started_at, completed_at
+          FROM import_runs
+          WHERE status = 'completed'
+            AND (
+              COALESCE(added_tracks, 0) != 0
+              OR COALESCE(removed_tracks, 0) != 0
+              OR COALESCE(added_albums, 0) != 0
+              OR COALESCE(removed_albums, 0) != 0
+            )
+        )
+        SELECT COUNT(*),
+               COALESCE(MAX(id), 0),
+               COALESCE(MAX(COALESCE(completed_at, started_at)), '')
+        FROM structural
+        "#,
+        [],
+        |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, i64>(1)?,
+                row.get::<_, String>(2)?,
+            ))
+        },
+    );
+    match query {
+        Ok((completed_count, maximum_id, latest_completion)) => Ok(format!(
+            "s:{completed_count}:{maximum_id}:{latest_completion}"
+        )),
+        Err(error) if error.to_string().contains("no such column") => {
+            completed_import_revision_for_connection(connection)
+        }
+        Err(error) => Err(format!(
+            "Could not identify the current structural library import: {error}"
+        )),
+    }
+}
+
+pub(crate) fn structural_import_revision() -> Result<String, String> {
+    let connection = open_catalog_for_lookup(&default_catalog_path()?)?;
+    structural_import_revision_for_connection(&connection)
+}
+
 /// The catalog's current revision, plus whether every import completed since
 /// `previous` was one of Aurora's own tag syncs. The UI already shows those
 /// edits, so it can adopt the new revision without reloading the library.
@@ -4006,6 +4058,66 @@ mod tests {
         assert_eq!(
             completed_import_revision_for_connection(&connection).expect("completed revision"),
             "2:52:2026-08-24T10:03:00Z"
+        );
+        // Minimal schemas without added/removed counters fall back cleanly.
+        assert_eq!(
+            structural_import_revision_for_connection(&connection).expect("fallback revision"),
+            "2:52:2026-08-24T10:03:00Z"
+        );
+    }
+
+    #[test]
+    fn structural_import_revision_ignores_metadata_only_sync_runs() {
+        let connection = Connection::open_in_memory().expect("in-memory database");
+        connection
+            .execute_batch(
+                r#"
+                CREATE TABLE import_runs (
+                  id INTEGER PRIMARY KEY,
+                  started_at TEXT NOT NULL,
+                  completed_at TEXT,
+                  status TEXT NOT NULL,
+                  added_tracks INTEGER,
+                  changed_tracks INTEGER,
+                  removed_tracks INTEGER,
+                  added_albums INTEGER,
+                  changed_albums INTEGER,
+                  removed_albums INTEGER
+                );
+                INSERT INTO import_runs VALUES
+                  (10, '2026-08-24T09:00:00Z', '2026-08-24T09:01:00Z', 'completed', 12, 0, 0, 1, 0, 0),
+                  (11, '2026-08-24T09:05:00Z', '2026-08-24T09:05:05Z', 'completed', 0, 12, 0, 0, 1, 0),
+                  (12, '2026-08-24T09:06:00Z', NULL, 'running', 5, 0, 0, 1, 0, 0);
+                "#,
+            )
+            .expect("fixture schema");
+
+        let before =
+            structural_import_revision_for_connection(&connection).expect("structural revision");
+        assert_eq!(before, "s:1:10:2026-08-24T09:01:00Z");
+
+        // Another tag-only sync bumps completed_import_revision, not structural_import_revision.
+        connection
+            .execute(
+                "INSERT INTO import_runs VALUES (13, '2026-08-24T09:07:00Z', '2026-08-24T09:07:02Z', 'completed', 0, 17, 0, 0, 0, 0)",
+                [],
+            )
+            .expect("insert tag sync");
+        assert_eq!(
+            structural_import_revision_for_connection(&connection).expect("still unchanged"),
+            before
+        );
+
+        // Removing a track changes structural_import_revision.
+        connection
+            .execute(
+                "INSERT INTO import_runs VALUES (14, '2026-08-24T09:08:00Z', '2026-08-24T09:08:05Z', 'completed', 0, 0, 1, 0, 0, 0)",
+                [],
+            )
+            .expect("insert removal");
+        assert_eq!(
+            structural_import_revision_for_connection(&connection).expect("updated revision"),
+            "s:2:14:2026-08-24T09:08:05Z"
         );
     }
 

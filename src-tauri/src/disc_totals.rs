@@ -16,6 +16,7 @@ use std::{
 };
 
 const FILE_NAME: &str = "aurora-disc-totals.sqlite3";
+const SCHEMA_VERSION: i32 = 2;
 const BATCH: i64 = 500;
 /// How long the catalog walk waits before checking again for new tracks.
 const FILL_REST: Duration = Duration::from_secs(10 * 60);
@@ -137,18 +138,129 @@ fn open_cache(path: &Path) -> Result<Connection, String> {
     connection
         .busy_timeout(Duration::from_secs(5))
         .map_err(|error| error.to_string())?;
-    connection
-        .execute_batch(
-            "PRAGMA journal_mode = WAL;
-             CREATE TABLE IF NOT EXISTS disc_totals (
-               directory TEXT NOT NULL, filename TEXT NOT NULL, disc_total INTEGER,
-               size_bytes INTEGER NOT NULL, modified_ns INTEGER NOT NULL,
-               PRIMARY KEY (directory, filename)
-             ) WITHOUT ROWID;
-             CREATE INDEX IF NOT EXISTS disc_totals_value ON disc_totals(disc_total);",
-        )
-        .map_err(|error| format!("Could not prepare the Disc Total cache: {error}"))?;
+    let version: i32 = connection
+        .pragma_query_value(None, "user_version", |row| row.get(0))
+        .map_err(|error| format!("Could not read the Disc Total cache version: {error}"))?;
+    if version != SCHEMA_VERSION {
+        connection
+            .execute_batch(&format!(
+                "PRAGMA journal_mode = WAL;
+                 CREATE TABLE IF NOT EXISTS disc_totals (
+                   directory TEXT NOT NULL, filename TEXT NOT NULL, disc_total INTEGER,
+                   size_bytes INTEGER NOT NULL, modified_ns INTEGER NOT NULL,
+                   PRIMARY KEY (directory, filename)
+                 ) WITHOUT ROWID;
+                 CREATE INDEX IF NOT EXISTS disc_totals_value ON disc_totals(disc_total);
+                 CREATE TABLE IF NOT EXISTS disc_totals_meta (
+                   key TEXT PRIMARY KEY, value TEXT NOT NULL
+                 ) WITHOUT ROWID;
+                 PRAGMA user_version = {SCHEMA_VERSION};"
+            ))
+            .map_err(|error| format!("Could not prepare the Disc Total cache: {error}"))?;
+    }
     Ok(connection)
+}
+
+fn cache_meta(cache: &Connection, key: &str) -> Result<Option<String>, String> {
+    cache
+        .query_row(
+            "SELECT value FROM disc_totals_meta WHERE key = ?1",
+            [key],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|error| error.to_string())
+}
+
+fn set_cache_meta(cache: &Connection, key: &str, value: &str) -> Result<(), String> {
+    cache
+        .execute(
+            "INSERT OR REPLACE INTO disc_totals_meta(key, value) VALUES (?1, ?2)",
+            params![key, value],
+        )
+        .map(|_| ())
+        .map_err(|error| error.to_string())
+}
+
+/// Updates cached paths when an album folder or track file is renamed in place,
+/// so `disc:` searches keep matching without waiting for a full catalog rescan.
+pub(crate) fn relocate_tracks(
+    moves: &[crate::library_rename::TrackRelocation],
+) -> Result<(), String> {
+    if moves.is_empty() {
+        return Ok(());
+    }
+    let Some(path) = cache_path().filter(|path| path.is_file()) else {
+        return Ok(());
+    };
+    let mut cache = open_cache(&path)?;
+    relocate_tracks_in(&mut cache, moves)
+}
+
+fn relocate_tracks_in(
+    cache: &mut Connection,
+    moves: &[crate::library_rename::TrackRelocation],
+) -> Result<(), String> {
+    if moves.is_empty() {
+        return Ok(());
+    }
+    let transaction = cache.transaction().map_err(|error| error.to_string())?;
+    let mut moved_rows = Vec::new();
+    {
+        let mut read = transaction
+            .prepare(
+                "SELECT disc_total, size_bytes, modified_ns FROM disc_totals
+                 WHERE directory = ?1 AND filename = ?2",
+            )
+            .map_err(|error| error.to_string())?;
+        for item in moves {
+            if let Some((disc_total, size_bytes, modified_ns)) = read
+                .query_row(params![item.old_directory, item.old_filename], |row| {
+                    Ok((
+                        row.get::<_, Option<u32>>(0)?,
+                        row.get::<_, i64>(1)?,
+                        row.get::<_, i64>(2)?,
+                    ))
+                })
+                .optional()
+                .map_err(|error| error.to_string())?
+            {
+                moved_rows.push((item, disc_total, size_bytes, modified_ns));
+            }
+        }
+    }
+    if moved_rows.is_empty() {
+        return Ok(());
+    }
+    {
+        let mut delete = transaction
+            .prepare("DELETE FROM disc_totals WHERE directory = ?1 AND filename = ?2")
+            .map_err(|error| error.to_string())?;
+        for (item, _, _, _) in &moved_rows {
+            delete
+                .execute(params![item.old_directory, item.old_filename])
+                .map_err(|error| error.to_string())?;
+        }
+        let mut insert = transaction
+            .prepare(
+                "INSERT INTO disc_totals VALUES (?1, ?2, ?3, ?4, ?5)
+                 ON CONFLICT(directory, filename) DO UPDATE SET disc_total = excluded.disc_total,
+                   size_bytes = excluded.size_bytes, modified_ns = excluded.modified_ns",
+            )
+            .map_err(|error| error.to_string())?;
+        for (item, disc_total, size_bytes, modified_ns) in &moved_rows {
+            insert
+                .execute(params![
+                    item.new_directory,
+                    item.new_filename,
+                    disc_total,
+                    size_bytes,
+                    modified_ns
+                ])
+                .map_err(|error| error.to_string())?;
+        }
+    }
+    transaction.commit().map_err(|error| error.to_string())
 }
 
 /// Exposes the cache to searches as `temp.aurora_disc_totals` (by catalog
@@ -395,12 +507,16 @@ fn cached_stamp(
     filename: &str,
 ) -> Result<Option<(i64, i64)>, String> {
     cache
-        .query_row(
+        .prepare_cached(
             "SELECT size_bytes, modified_ns FROM disc_totals WHERE directory = ?1 AND filename = ?2",
-            params![directory, filename],
-            |row| Ok((row.get(0)?, row.get(1)?)),
         )
-        .optional()
+        .and_then(|mut statement| {
+            statement
+                .query_row(params![directory, filename], |row| {
+                    Ok((row.get(0)?, row.get(1)?))
+                })
+                .optional()
+        })
         .map_err(|error| error.to_string())
 }
 
@@ -445,6 +561,9 @@ pub(crate) struct Scanner {
     phase: Phase,
     next_verify: Instant,
     next_pending: Instant,
+    /// Pending targets already refreshed at their latest `(directory, filename, token)`,
+    /// so blocked folders do not re-stat external drives every 10 seconds.
+    refreshed_pending: std::collections::HashSet<(String, Option<String>, i64)>,
 }
 
 impl Default for Scanner {
@@ -454,19 +573,30 @@ impl Default for Scanner {
             phase: Phase::Fill { after_id: 0 },
             next_verify: now + VERIFY_EVERY,
             next_pending: now,
+            refreshed_pending: std::collections::HashSet::new(),
         }
     }
 }
 
 impl Scanner {
-    /// Does up to `budget` of work. Files on a share are not read in Network or
-    /// Laptop Mode; the cache then keeps what the home PC read.
-    pub(crate) fn run_slice(&mut self, store: &StateStore, budget: Duration) -> Result<(), String> {
+    /// Does up to `budget` of work, yielding immediately whenever `should_pause`
+    /// signals foreground tag edits or Music Library bridge activity. Files on a
+    /// share are not read in Network or Laptop Mode; the cache keeps what the
+    /// home PC read.
+    pub(crate) fn run_slice(
+        &mut self,
+        store: &StateStore,
+        budget: Duration,
+        should_pause: impl Fn() -> bool,
+    ) -> Result<(), String> {
         if crate::connections::network_mode() || device_mode::laptop_mode_enabled() {
             set_activity(Activity::Paused);
             return Ok(());
         }
-        let outcome = self.work(store, budget);
+        if should_pause() {
+            return Ok(());
+        }
+        let outcome = self.work(store, budget, &should_pause);
         let mut progress = progress();
         progress.activity = match self.phase {
             Phase::Fill { .. } => Activity::Reading,
@@ -477,7 +607,20 @@ impl Scanner {
         outcome
     }
 
-    fn work(&mut self, store: &StateStore, budget: Duration) -> Result<(), String> {
+    fn work(
+        &mut self,
+        store: &StateStore,
+        budget: Duration,
+        should_pause: &impl Fn() -> bool,
+    ) -> Result<(), String> {
+        let now = Instant::now();
+        let pending_due = now >= self.next_pending;
+        if let Phase::Rest { until } = self.phase
+            && now < until
+            && !pending_due
+        {
+            return Ok(());
+        }
         let Some(cache_path) = cache_path() else {
             return Ok(());
         };
@@ -488,11 +631,17 @@ impl Scanner {
         let catalog = crate::catalog::open_catalog_for_lookup(&catalog_path)?;
         let mut cache = open_cache(&cache_path)?;
         let deadline = Instant::now() + budget;
-        if Instant::now() >= self.next_pending {
+        if pending_due {
             self.next_pending = Instant::now() + PENDING_EVERY;
-            refresh_pending(&catalog, &mut cache, store)?;
+            refresh_pending(
+                &catalog,
+                &mut cache,
+                store,
+                &mut self.refreshed_pending,
+                should_pause,
+            )?;
         }
-        while Instant::now() < deadline {
+        while Instant::now() < deadline && !should_pause() {
             match &self.phase {
                 Phase::Rest { until } => {
                     if Instant::now() < *until {
@@ -506,16 +655,33 @@ impl Scanner {
                 }
                 Phase::Fill { after_id } => {
                     let after_id = *after_id;
-                    self.phase = match fill_batch(&catalog, &mut cache, after_id, deadline)? {
-                        Some(last) => Phase::Fill { after_id: last },
-                        None => Phase::Rest {
+                    let structural_revision =
+                        crate::catalog::structural_import_revision_for_connection(&catalog).ok();
+                    if after_id == 0
+                        && let Some(revision) = structural_revision.as_deref()
+                        && cache_meta(&cache, "filled_revision")?.as_deref() == Some(revision)
+                    {
+                        self.phase = Phase::Rest {
                             until: Instant::now() + FILL_REST,
-                        },
-                    };
+                        };
+                        return Ok(());
+                    }
+                    self.phase =
+                        match fill_batch(&catalog, &mut cache, after_id, deadline, should_pause)? {
+                            Some(last) => Phase::Fill { after_id: last },
+                            None => {
+                                if let Some(revision) = structural_revision.as_deref() {
+                                    let _ = set_cache_meta(&cache, "filled_revision", revision);
+                                }
+                                Phase::Rest {
+                                    until: Instant::now() + FILL_REST,
+                                }
+                            }
+                        };
                 }
                 Phase::Verify { after } => {
                     let after = after.clone();
-                    self.phase = match verify_batch(&mut cache, after, deadline)? {
+                    self.phase = match verify_batch(&mut cache, after, deadline, should_pause)? {
                         Some(last) => Phase::Verify { after: Some(last) },
                         None => {
                             self.next_verify = Instant::now() + VERIFY_EVERY;
@@ -536,7 +702,11 @@ fn fill_batch(
     cache: &mut Connection,
     after_id: i64,
     deadline: Instant,
+    should_pause: &impl Fn() -> bool,
 ) -> Result<Option<i64>, String> {
+    if should_pause() {
+        return Ok(Some(after_id));
+    }
     let rows = catalog
         .prepare_cached(
             "SELECT id, file_path, filename FROM tracks
@@ -561,7 +731,7 @@ fn fill_batch(
     let mut readings = Vec::new();
     let mut reached = after_id;
     for (id, directory, filename) in rows {
-        if Instant::now() >= deadline && reached > after_id {
+        if (Instant::now() >= deadline || should_pause()) && reached > after_id {
             break;
         }
         reached = id;
@@ -578,10 +748,14 @@ fn verify_batch(
     cache: &mut Connection,
     after: Option<(String, String)>,
     deadline: Instant,
+    should_pause: &impl Fn() -> bool,
 ) -> Result<Option<(String, String)>, String> {
+    if should_pause() {
+        return Ok(after);
+    }
     let (directory, filename) = after.clone().unwrap_or_default();
     let rows = cache
-        .prepare(
+        .prepare_cached(
             "SELECT directory, filename FROM disc_totals
              WHERE ?1 = 0 OR (directory, filename) > (?2, ?3)
              ORDER BY directory, filename LIMIT ?4",
@@ -602,7 +776,7 @@ fn verify_batch(
     let mut gone = Vec::new();
     let mut reached = None;
     for (directory, filename) in rows {
-        if Instant::now() >= deadline && reached.is_some() {
+        if (Instant::now() >= deadline || should_pause()) && reached.is_some() {
             break;
         }
         refresh_if_changed(cache, &directory, &filename, &mut readings, &mut gone)?;
@@ -613,14 +787,42 @@ fn verify_batch(
 }
 
 /// Re-reads the files Aurora wrote that wait for Music Library, so a Disc Total
-/// edited in Aurora is searchable before the next full pass.
+/// edited in Aurora is searchable before the next full pass. Targets whose token
+/// has not changed since the last refresh (such as blocked folders) are skipped.
 fn refresh_pending(
     catalog: &Connection,
     cache: &mut Connection,
     store: &StateStore,
+    refreshed: &mut std::collections::HashSet<(String, Option<String>, i64)>,
+    should_pause: &impl Fn() -> bool,
 ) -> Result<(), String> {
+    let targets = store.pending_library_folder_sync_targets(64)?;
+    let current_keys: std::collections::HashSet<(String, Option<String>, i64)> = targets
+        .iter()
+        .map(|pending| {
+            (
+                pending.directory.clone(),
+                pending.filename.clone(),
+                pending.token,
+            )
+        })
+        .collect();
+    refreshed.retain(|entry| current_keys.contains(entry));
     let mut files = Vec::new();
-    for pending in store.pending_library_folder_sync_targets(64)? {
+    let mut newly_checked = Vec::new();
+    for pending in targets {
+        if should_pause() {
+            return Ok(());
+        }
+        let key = (
+            pending.directory.clone(),
+            pending.filename.clone(),
+            pending.token,
+        );
+        if refreshed.contains(&key) {
+            continue;
+        }
+        newly_checked.push(key);
         match pending.filename {
             Some(filename) => files.push((pending.directory, filename)),
             None => {
@@ -641,12 +843,21 @@ fn refresh_pending(
             }
         }
     }
+    if files.is_empty() {
+        refreshed.extend(newly_checked);
+        return Ok(());
+    }
     let mut readings = Vec::new();
     let mut gone = Vec::new();
     for (directory, filename) in files.iter().take(2000) {
+        if should_pause() {
+            return Ok(());
+        }
         refresh_if_changed(cache, directory, filename, &mut readings, &mut gone)?;
     }
-    save(cache, &readings, &gone)
+    save(cache, &readings, &gone)?;
+    refreshed.extend(newly_checked);
+    Ok(())
 }
 
 #[cfg(test)]
@@ -745,8 +956,15 @@ mod tests {
         }
         let mut cache = open_cache(&directory.path().join(FILE_NAME)).unwrap();
         let far = Instant::now() + Duration::from_secs(60);
-        assert_eq!(fill_batch(&catalog, &mut cache, 0, far).unwrap(), Some(3));
-        assert_eq!(fill_batch(&catalog, &mut cache, 3, far).unwrap(), None);
+        let never_pause = || false;
+        assert_eq!(
+            fill_batch(&catalog, &mut cache, 0, far, &never_pause).unwrap(),
+            Some(3)
+        );
+        assert_eq!(
+            fill_batch(&catalog, &mut cache, 3, far, &never_pause).unwrap(),
+            None
+        );
         let totals = |cache: &Connection| {
             cache
                 .prepare("SELECT filename, disc_total FROM disc_totals ORDER BY filename")
@@ -766,10 +984,134 @@ mod tests {
         write("02.mp3", Some("1/0"));
         fs::remove_file(directory.path().join("01.mp3")).unwrap();
         let mut after = None;
-        while let Some(last) = verify_batch(&mut cache, after, far).unwrap() {
+        while let Some(last) = verify_batch(&mut cache, after, far, &never_pause).unwrap() {
             after = Some(last);
         }
         assert_eq!(totals(&cache), [("02.mp3".to_owned(), Some(0))]);
+    }
+
+    #[test]
+    fn relocate_tracks_moves_cached_disc_totals_to_new_paths() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut cache = open_cache(&directory.path().join(FILE_NAME)).unwrap();
+        save(
+            &mut cache,
+            &[Reading {
+                directory: r"G:\Scores\Old Album".to_owned(),
+                filename: "01.mp3".to_owned(),
+                disc_total: Some(2),
+                stamp: (100, 200),
+            }],
+            &[],
+        )
+        .unwrap();
+        let moved = crate::library_rename::TrackRelocation::from_paths(
+            r"G:\Scores\Old Album\01.mp3",
+            r"G:\Scores\New Album\1-01.mp3",
+        )
+        .unwrap();
+        relocate_tracks_in(&mut cache, &[moved]).unwrap();
+        assert_eq!(
+            cached_stamp(&cache, r"G:\Scores\Old Album", "01.mp3").unwrap(),
+            None
+        );
+        assert_eq!(
+            cached_stamp(&cache, r"G:\Scores\New Album", "1-01.mp3").unwrap(),
+            Some((100, 200))
+        );
+    }
+
+    #[test]
+    fn fill_batch_pauses_immediately_when_foreground_work_is_active() {
+        let directory = tempfile::tempdir().unwrap();
+        let folder = directory.path().to_string_lossy().into_owned();
+        fs::write(
+            directory.path().join("01.mp3"),
+            tagged(Version::Id3v24, Some("1/3")),
+        )
+        .unwrap();
+        let catalog = Connection::open_in_memory().unwrap();
+        catalog
+            .execute_batch(
+                "CREATE TABLE tracks (id INTEGER PRIMARY KEY, file_path TEXT, filename TEXT);",
+            )
+            .unwrap();
+        catalog
+            .execute(
+                "INSERT INTO tracks VALUES (1, ?1, '01.mp3')",
+                params![folder],
+            )
+            .unwrap();
+        let mut cache = open_cache(&directory.path().join(FILE_NAME)).unwrap();
+        let far = Instant::now() + Duration::from_secs(60);
+        let always_pause = || true;
+        assert_eq!(
+            fill_batch(&catalog, &mut cache, 0, far, &always_pause).unwrap(),
+            Some(0)
+        );
+        assert_eq!(cached_stamp(&cache, &folder, "01.mp3").unwrap(), None);
+    }
+
+    #[test]
+    fn refresh_pending_skips_unchanged_pending_targets() {
+        let directory = tempfile::tempdir().unwrap();
+        let folder = directory.path().to_string_lossy().into_owned();
+        fs::write(
+            directory.path().join("01.mp3"),
+            tagged(Version::Id3v24, Some("1/2")),
+        )
+        .unwrap();
+        let catalog = Connection::open_in_memory().unwrap();
+        catalog
+            .execute_batch(
+                "CREATE TABLE tracks (id INTEGER PRIMARY KEY, file_path TEXT, filename TEXT);",
+            )
+            .unwrap();
+        catalog
+            .execute(
+                "INSERT INTO tracks VALUES (1, ?1, '01.mp3')",
+                params![folder],
+            )
+            .unwrap();
+        let store = StateStore::new(directory.path().join("state.sqlite3")).unwrap();
+        store
+            .queue_library_file_syncs(&[(folder.clone(), "01.mp3".to_owned())])
+            .unwrap();
+        let mut cache = open_cache(&directory.path().join(FILE_NAME)).unwrap();
+        let mut refreshed = std::collections::HashSet::new();
+        let never_pause = || false;
+
+        refresh_pending(&catalog, &mut cache, &store, &mut refreshed, &never_pause).unwrap();
+        assert_eq!(refreshed.len(), 1);
+        assert_eq!(
+            cache
+                .query_row(
+                    "SELECT disc_total FROM disc_totals WHERE directory = ?1 AND filename = '01.mp3'",
+                    params![folder],
+                    |row| row.get::<_, Option<u32>>(0),
+                )
+                .unwrap(),
+            Some(2)
+        );
+
+        // If the file changes outside Aurora without its pending token changing,
+        // refresh_pending skips re-reading the unchanged pending entry.
+        fs::write(
+            directory.path().join("01.mp3"),
+            tagged(Version::Id3v24, Some("1/4")),
+        )
+        .unwrap();
+        refresh_pending(&catalog, &mut cache, &store, &mut refreshed, &never_pause).unwrap();
+        assert_eq!(
+            cache
+                .query_row(
+                    "SELECT disc_total FROM disc_totals WHERE directory = ?1 AND filename = '01.mp3'",
+                    params![folder],
+                    |row| row.get::<_, Option<u32>>(0),
+                )
+                .unwrap(),
+            Some(2)
+        );
     }
 
     #[test]
