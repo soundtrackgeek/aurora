@@ -24,6 +24,20 @@ const FILL_REST: Duration = Duration::from_secs(10 * 60);
 const VERIFY_EVERY: Duration = Duration::from_secs(6 * 60 * 60);
 /// Aurora's own tag writes are re-read this often while they wait for import.
 const PENDING_EVERY: Duration = Duration::from_secs(10);
+/// Maximum pending tracks inspected per `refresh_pending` round before resuming
+/// on the next slice.
+const PENDING_FILE_BUDGET: usize = 2_000;
+
+type PendingKey = (String, Option<String>, i64);
+
+#[derive(Default)]
+struct PendingProgress {
+    /// Targets fully refreshed at their current `(directory, filename, token)`.
+    completed: std::collections::HashSet<PendingKey>,
+    /// Last checked filename for a folder target that hit `PENDING_FILE_BUDGET`
+    /// or paused partway through, so the next round resumes after it.
+    cursors: std::collections::HashMap<PendingKey, String>,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -561,9 +575,10 @@ pub(crate) struct Scanner {
     phase: Phase,
     next_verify: Instant,
     next_pending: Instant,
-    /// Pending targets already refreshed at their latest `(directory, filename, token)`,
-    /// so blocked folders do not re-stat external drives every 10 seconds.
-    refreshed_pending: std::collections::HashSet<(String, Option<String>, i64)>,
+    /// Pending targets already refreshed (or paused mid-folder) at their latest
+    /// `(directory, filename, token)`, so blocked folders do not re-stat
+    /// external drives every 10 seconds.
+    refreshed_pending: PendingProgress,
 }
 
 impl Default for Scanner {
@@ -573,7 +588,7 @@ impl Default for Scanner {
             phase: Phase::Fill { after_id: 0 },
             next_verify: now + VERIFY_EVERY,
             next_pending: now,
-            refreshed_pending: std::collections::HashSet::new(),
+            refreshed_pending: PendingProgress::default(),
         }
     }
 }
@@ -632,14 +647,18 @@ impl Scanner {
         let mut cache = open_cache(&cache_path)?;
         let deadline = Instant::now() + budget;
         if pending_due {
-            self.next_pending = Instant::now() + PENDING_EVERY;
-            refresh_pending(
+            let has_more = refresh_pending(
                 &catalog,
                 &mut cache,
                 store,
                 &mut self.refreshed_pending,
                 should_pause,
             )?;
+            self.next_pending = if has_more {
+                Instant::now()
+            } else {
+                Instant::now() + PENDING_EVERY
+            };
         }
         while Instant::now() < deadline && !should_pause() {
             match &self.phase {
@@ -788,16 +807,18 @@ fn verify_batch(
 
 /// Re-reads the files Aurora wrote that wait for Music Library, so a Disc Total
 /// edited in Aurora is searchable before the next full pass. Targets whose token
-/// has not changed since the last refresh (such as blocked folders) are skipped.
+/// has not changed since they finished refreshing (such as blocked folders) are
+/// skipped; batches exceeding `PENDING_FILE_BUDGET` resume where they stopped on
+/// the next round. Returns `true` when more pending files remain to be checked.
 fn refresh_pending(
     catalog: &Connection,
     cache: &mut Connection,
     store: &StateStore,
-    refreshed: &mut std::collections::HashSet<(String, Option<String>, i64)>,
+    progress: &mut PendingProgress,
     should_pause: &impl Fn() -> bool,
-) -> Result<(), String> {
+) -> Result<bool, String> {
     let targets = store.pending_library_folder_sync_targets(64)?;
-    let current_keys: std::collections::HashSet<(String, Option<String>, i64)> = targets
+    let current_keys: std::collections::HashSet<PendingKey> = targets
         .iter()
         .map(|pending| {
             (
@@ -807,57 +828,106 @@ fn refresh_pending(
             )
         })
         .collect();
-    refreshed.retain(|entry| current_keys.contains(entry));
-    let mut files = Vec::new();
-    let mut newly_checked = Vec::new();
+    progress
+        .completed
+        .retain(|entry| current_keys.contains(entry));
+    progress
+        .cursors
+        .retain(|entry, _| current_keys.contains(entry));
+
+    let mut remaining = PENDING_FILE_BUDGET;
+    let mut readings = Vec::new();
+    let mut gone = Vec::new();
+    let mut completed_now = Vec::new();
+    let mut updated_cursors = Vec::new();
+    let mut has_more = false;
+
     for pending in targets {
-        if should_pause() {
-            return Ok(());
-        }
         let key = (
             pending.directory.clone(),
             pending.filename.clone(),
             pending.token,
         );
-        if refreshed.contains(&key) {
+        if progress.completed.contains(&key) {
             continue;
         }
-        newly_checked.push(key);
+        if remaining == 0 || should_pause() {
+            has_more = true;
+            break;
+        }
         match pending.filename {
-            Some(filename) => files.push((pending.directory, filename)),
+            Some(filename) => {
+                refresh_if_changed(
+                    cache,
+                    &pending.directory,
+                    &filename,
+                    &mut readings,
+                    &mut gone,
+                )?;
+                remaining -= 1;
+                completed_now.push(key);
+            }
             None => {
-                let mut statement = catalog
+                let after = progress.cursors.get(&key).cloned();
+                let after_value = after.as_deref().unwrap_or("");
+                let limit = i64::try_from(remaining.saturating_add(1)).unwrap_or(i64::MAX);
+                let names = catalog
                     .prepare_cached(
-                        "SELECT filename FROM tracks WHERE file_path = ?1 AND filename IS NOT NULL",
+                        "SELECT DISTINCT filename FROM tracks
+                         WHERE file_path = ?1
+                           AND filename IS NOT NULL
+                           AND (?2 = 0 OR filename > ?3)
+                         ORDER BY filename
+                         LIMIT ?4",
                     )
+                    .and_then(|mut statement| {
+                        statement
+                            .query_map(
+                                params![&pending.directory, after.is_some(), after_value, limit],
+                                |row| row.get::<_, String>(0),
+                            )?
+                            .collect::<Result<Vec<_>, _>>()
+                    })
                     .map_err(|error| error.to_string())?;
-                let names = statement
-                    .query_map([&pending.directory], |row| row.get::<_, String>(0))
-                    .and_then(Iterator::collect::<Result<Vec<_>, _>>)
-                    .map_err(|error| error.to_string())?;
-                files.extend(
-                    names
-                        .into_iter()
-                        .map(|name| (pending.directory.clone(), name)),
-                );
+                let more_in_folder = names.len() > remaining;
+                let mut paused = false;
+                let mut last_checked = None;
+                for filename in names.into_iter().take(remaining) {
+                    if should_pause() {
+                        paused = true;
+                        break;
+                    }
+                    refresh_if_changed(
+                        cache,
+                        &pending.directory,
+                        &filename,
+                        &mut readings,
+                        &mut gone,
+                    )?;
+                    remaining -= 1;
+                    last_checked = Some(filename);
+                }
+                if paused || more_in_folder {
+                    has_more = true;
+                    if let Some(last) = last_checked {
+                        updated_cursors.push((key, last));
+                    }
+                    break;
+                }
+                completed_now.push(key);
             }
         }
     }
-    if files.is_empty() {
-        refreshed.extend(newly_checked);
-        return Ok(());
-    }
-    let mut readings = Vec::new();
-    let mut gone = Vec::new();
-    for (directory, filename) in files.iter().take(2000) {
-        if should_pause() {
-            return Ok(());
-        }
-        refresh_if_changed(cache, directory, filename, &mut readings, &mut gone)?;
-    }
+
     save(cache, &readings, &gone)?;
-    refreshed.extend(newly_checked);
-    Ok(())
+    for key in completed_now {
+        progress.cursors.remove(&key);
+        progress.completed.insert(key);
+    }
+    for (key, cursor) in updated_cursors {
+        progress.cursors.insert(key, cursor);
+    }
+    Ok(has_more)
 }
 
 #[cfg(test)]
@@ -1078,11 +1148,14 @@ mod tests {
             .queue_library_file_syncs(&[(folder.clone(), "01.mp3".to_owned())])
             .unwrap();
         let mut cache = open_cache(&directory.path().join(FILE_NAME)).unwrap();
-        let mut refreshed = std::collections::HashSet::new();
+        let mut refreshed = PendingProgress::default();
         let never_pause = || false;
 
-        refresh_pending(&catalog, &mut cache, &store, &mut refreshed, &never_pause).unwrap();
-        assert_eq!(refreshed.len(), 1);
+        assert!(
+            !refresh_pending(&catalog, &mut cache, &store, &mut refreshed, &never_pause).unwrap()
+        );
+        assert_eq!(refreshed.completed.len(), 1);
+        assert!(refreshed.cursors.is_empty());
         assert_eq!(
             cache
                 .query_row(
@@ -1098,10 +1171,12 @@ mod tests {
         // refresh_pending skips re-reading the unchanged pending entry.
         fs::write(
             directory.path().join("01.mp3"),
-            tagged(Version::Id3v24, Some("1/4")),
+            tagged(Version::Id3v24, Some("1/14")),
         )
         .unwrap();
-        refresh_pending(&catalog, &mut cache, &store, &mut refreshed, &never_pause).unwrap();
+        assert!(
+            !refresh_pending(&catalog, &mut cache, &store, &mut refreshed, &never_pause).unwrap()
+        );
         assert_eq!(
             cache
                 .query_row(
@@ -1112,6 +1187,218 @@ mod tests {
                 .unwrap(),
             Some(2)
         );
+    }
+
+    #[test]
+    fn refresh_pending_resumes_past_2000_tracks_across_folders() {
+        let directory = tempfile::tempdir().unwrap();
+        let folder_a = directory.path().join("A");
+        let folder_b = directory.path().join("B");
+        let folder_c = directory.path().join("C");
+        fs::create_dir_all(&folder_a).unwrap();
+        fs::create_dir_all(&folder_b).unwrap();
+        fs::create_dir_all(&folder_c).unwrap();
+        let dir_a = folder_a.to_string_lossy().into_owned();
+        let dir_b = folder_b.to_string_lossy().into_owned();
+        let dir_c = folder_c.to_string_lossy().into_owned();
+
+        // Real files: track #1 in A, track #2001 in B (file #801 of B), and
+        // track #2201 in C. Start each cached with no Disc Total, then update.
+        let file_a = "0001.mp3";
+        let file_b_2001 = "0801.mp3";
+        let file_c_2201 = "0001.mp3";
+        fs::write(folder_a.join(file_a), tagged(Version::Id3v24, None)).unwrap();
+        fs::write(folder_b.join(file_b_2001), tagged(Version::Id3v24, None)).unwrap();
+        fs::write(folder_c.join(file_c_2201), tagged(Version::Id3v24, None)).unwrap();
+
+        let catalog = Connection::open_in_memory().unwrap();
+        catalog
+            .execute_batch(
+                "CREATE TABLE tracks (id INTEGER PRIMARY KEY, file_path TEXT, filename TEXT);",
+            )
+            .unwrap();
+        {
+            let mut insert = catalog
+                .prepare("INSERT INTO tracks VALUES (?1, ?2, ?3)")
+                .unwrap();
+            let mut id = 1_i64;
+            for index in 1..=1_200 {
+                insert
+                    .execute(params![id, &dir_a, format!("{index:04}.mp3")])
+                    .unwrap();
+                id += 1;
+            }
+            for index in 1..=1_000 {
+                insert
+                    .execute(params![id, &dir_b, format!("{index:04}.mp3")])
+                    .unwrap();
+                id += 1;
+            }
+            insert.execute(params![id, &dir_c, file_c_2201]).unwrap();
+        }
+
+        let cache_file = directory.path().join(FILE_NAME);
+        let mut cache = open_cache(&cache_file).unwrap();
+        let initial: Vec<Reading> = [
+            (&dir_a, file_a),
+            (&dir_b, file_b_2001),
+            (&dir_c, file_c_2201),
+        ]
+        .into_iter()
+        .map(|(dir, name)| read_catalog_file(dir, name).unwrap())
+        .collect();
+        save(&mut cache, &initial, &[]).unwrap();
+
+        // Update the three files on disk with a new Disc Total (changing file size).
+        fs::write(folder_a.join(file_a), tagged(Version::Id3v24, Some("1/3"))).unwrap();
+        fs::write(
+            folder_b.join(file_b_2001),
+            tagged(Version::Id3v24, Some("1/12")),
+        )
+        .unwrap();
+        fs::write(
+            folder_c.join(file_c_2201),
+            tagged(Version::Id3v24, Some("1/7")),
+        )
+        .unwrap();
+
+        // Queue all three folders as whole-folder pending sync targets, then fix
+        // explicit timestamps so `ORDER BY updated_at_ms DESC` is deterministically A, B, C.
+        let state_path = directory.path().join("state.sqlite3");
+        let store = StateStore::new(state_path.clone()).unwrap();
+        store
+            .queue_library_file_syncs(&[
+                (dir_a.clone(), "0001.mp3".to_owned()),
+                (dir_a.clone(), "0002.mp3".to_owned()),
+                (dir_b.clone(), "0001.mp3".to_owned()),
+                (dir_b.clone(), "0002.mp3".to_owned()),
+                (dir_c.clone(), "0001.mp3".to_owned()),
+                (dir_c.clone(), "0002.mp3".to_owned()),
+            ])
+            .unwrap();
+        {
+            let state_db = Connection::open(&state_path).unwrap();
+            for (dir, ts) in [(&dir_a, 300_i64), (&dir_b, 200_i64), (&dir_c, 100_i64)] {
+                state_db
+                    .execute(
+                        "UPDATE pending_library_folder_sync SET updated_at_ms = ?1 WHERE directory = ?2",
+                        params![ts, dir],
+                    )
+                    .unwrap();
+            }
+        }
+
+        let mut progress = PendingProgress::default();
+        let never_pause = || false;
+        let cached_total = |cache: &Connection, dir: &str, name: &str| {
+            cache
+                .query_row(
+                    "SELECT disc_total FROM disc_totals WHERE directory = ?1 AND filename = ?2",
+                    params![dir, name],
+                    |row| row.get::<_, Option<u32>>(0),
+                )
+                .unwrap()
+        };
+
+        // Round 1 inspects the first 2,000 tracks (all 1,200 in A + first 800 in B).
+        assert!(
+            refresh_pending(&catalog, &mut cache, &store, &mut progress, &never_pause).unwrap()
+        );
+        assert_eq!(cached_total(&cache, &dir_a, file_a), Some(3));
+        assert_eq!(cached_total(&cache, &dir_b, file_b_2001), None);
+        assert_eq!(cached_total(&cache, &dir_c, file_c_2201), None);
+        assert_eq!(progress.completed.len(), 1);
+        assert_eq!(progress.cursors.len(), 1);
+
+        // Round 2 resumes at track 2,001 in B and finishes C.
+        assert!(
+            !refresh_pending(&catalog, &mut cache, &store, &mut progress, &never_pause).unwrap()
+        );
+        assert_eq!(cached_total(&cache, &dir_b, file_b_2001), Some(12));
+        assert_eq!(cached_total(&cache, &dir_c, file_c_2201), Some(7));
+        assert_eq!(progress.completed.len(), 3);
+        assert!(progress.cursors.is_empty());
+
+        // Verify `disc:` search sees the updated track 2,001 via `prepare_search`.
+        let search_db = Connection::open_in_memory().unwrap();
+        prepare_search(&search_db, Some(&cache_file)).unwrap();
+        let found: i64 = search_db
+            .query_row(
+                "SELECT count(*) FROM temp.aurora_disc_totals
+                 WHERE file_path = ?1 AND filename = ?2 AND disc_total = 12",
+                params![&dir_b, file_b_2001],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(found, 1);
+    }
+
+    #[test]
+    fn refresh_pending_saves_partial_progress_when_paused() {
+        let directory = tempfile::tempdir().unwrap();
+        let folder = directory.path().to_string_lossy().into_owned();
+        for (name, tpos) in [
+            ("01.mp3", Some("1/2")),
+            ("02.mp3", Some("1/3")),
+            ("03.mp3", Some("1/4")),
+        ] {
+            fs::write(directory.path().join(name), tagged(Version::Id3v24, tpos)).unwrap();
+        }
+        let catalog = Connection::open_in_memory().unwrap();
+        catalog
+            .execute_batch(
+                "CREATE TABLE tracks (id INTEGER PRIMARY KEY, file_path TEXT, filename TEXT);",
+            )
+            .unwrap();
+        for (id, name) in [(1, "01.mp3"), (2, "02.mp3"), (3, "03.mp3")] {
+            catalog
+                .execute(
+                    "INSERT INTO tracks VALUES (?1, ?2, ?3)",
+                    params![id, &folder, name],
+                )
+                .unwrap();
+        }
+        let store = StateStore::new(directory.path().join("state.sqlite3")).unwrap();
+        store
+            .queue_library_file_syncs(&[
+                (folder.clone(), "01.mp3".to_owned()),
+                (folder.clone(), "02.mp3".to_owned()),
+            ])
+            .unwrap();
+
+        let mut cache = open_cache(&directory.path().join(FILE_NAME)).unwrap();
+        let mut progress = PendingProgress::default();
+        let checks = std::cell::Cell::new(0_u32);
+        // Pause before the second track (call 0 = outer check, call 1 = track 1, call 2 = track 2).
+        let pause_after_first = || {
+            let count = checks.get();
+            checks.set(count + 1);
+            count >= 2
+        };
+
+        assert!(
+            refresh_pending(
+                &catalog,
+                &mut cache,
+                &store,
+                &mut progress,
+                &pause_after_first
+            )
+            .unwrap()
+        );
+        assert!(progress.completed.is_empty());
+        assert_eq!(progress.cursors.len(), 1);
+        assert!(cached_stamp(&cache, &folder, "01.mp3").unwrap().is_some());
+        assert!(cached_stamp(&cache, &folder, "02.mp3").unwrap().is_none());
+
+        let never_pause = || false;
+        assert!(
+            !refresh_pending(&catalog, &mut cache, &store, &mut progress, &never_pause).unwrap()
+        );
+        assert_eq!(progress.completed.len(), 1);
+        assert!(progress.cursors.is_empty());
+        assert!(cached_stamp(&cache, &folder, "02.mp3").unwrap().is_some());
+        assert!(cached_stamp(&cache, &folder, "03.mp3").unwrap().is_some());
     }
 
     #[test]

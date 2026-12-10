@@ -6,7 +6,7 @@ Aurora **0.86.1** aligns `sort:score..` / `sort:fscore..` with `sort:rank..` / `
 
 ## Faster album tag saves and quieter background scans
 
-Aurora **0.85.1** fixes multi-minute slowdowns when saving tags across an album and syncing to Music Library: background sound-descriptor rollups now ignore metadata-only tag syncs and join the catalog sequentially in memory instead of running a cross-database random-I/O join, background folder sync waits until active foreground tag edits finish writing every track, and the background Disc Total scanner yields to foreground edits/bridge work, skips unchanged pending targets, and remembers completed catalog passes.
+Aurora **0.86.2** ensures the background Disc Total (`disc:`) pending refresh resumes where it stopped across rounds when pending folders contain more than 2,000 tracks (or when paused mid-folder by foreground work), instead of marking unchecked folders as already scanned. Aurora **0.85.1** fixes multi-minute slowdowns when saving tags across an album and syncing to Music Library: background sound-descriptor rollups now ignore metadata-only tag syncs and join the catalog sequentially in memory instead of running a cross-database random-I/O join, background folder sync waits until active foreground tag edits finish writing every track, and the background Disc Total scanner yields to foreground edits/bridge work, skips unchanged pending targets, and remembers completed catalog passes.
 
 ## Artist Rank on covers, search, and sort
 

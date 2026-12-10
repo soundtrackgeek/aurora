@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.86.2] - 2026-12-10
+
+### Fixed
+
+- **Disc Total pending refresh past 2,000 tracks**: `disc_totals::refresh_pending` now processes pending folders deterministically in `filename` order, saves partial progress if paused, and tracks a resume cursor per unfinished folder instead of marking all queued folders as checked after the first 2,000 tracks. Large multi-folder or single-folder tag edits past track 2,000 now resume on the next slice so `disc:` search picks up every edited file.
+
 ## [0.86.1] - 2026-12-10
 
 ### Changed
