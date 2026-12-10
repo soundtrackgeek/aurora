@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.86.1] - 2026-12-10
+
+### Changed
+
+- **Best-first direction for `sort:score..` and `sort:fscore..`**: `sort:score..` and `sort:fscore..` now order highest Album Score first (matching `sort:score` / `sort:fscore` and the best-first convention of `sort:rank..`, `sort:frank..`, `sort:arank..`, and `sort:afrank..`), while `sort:..score` and `sort:..fscore` order lowest Album Score first.
+
 ## [0.86.0] - 2026-12-10
 
 ### Added

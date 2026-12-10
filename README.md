@@ -2,7 +2,7 @@
 
 ## Sort by Album Score and aligned artist identities
 
-Aurora **0.86.0** adds direct Album Score sorting in Albums: `sort:score` / `sort:..score` (highest first) and `sort:score..` (lowest first), plus `sort:fscore` / `sort:..fscore` / `sort:fscore..` for 100%-rated albums only (putting albums still being rated and unrated albums last). This makes it easy to rank an artist's discography head-to-head across both solo releases and collaborations (for example `aartist:Hans Zimmer AND sort:fscore`). It also fixes Songs and Artists result totals (`filtered_row_count`) when searching `arank:` / `afrank:` on split same-name artists. Aurora NG **0.35.0** adds the same `sort:score` / `sort:fscore` sorts and aligns Artist Rank grouping with Music Library's `artist_identity_key`. See `docs/search.md`.
+Aurora **0.86.1** aligns `sort:score..` / `sort:fscore..` with `sort:rank..` / `sort:afrank..` so `sort:score` and `sort:score..` put the highest Album Score first and `sort:..score` puts the lowest first (and the same for `sort:fscore` / `sort:fscore..` / `sort:..fscore` on 100%-rated albums only, putting albums still being rated and unrated albums last). This makes it easy to rank an artist's discography head-to-head across both solo releases and collaborations (for example `aartist:Hans Zimmer AND sort:fscore..`). Aurora **0.86.0** introduced `sort:score` / `sort:fscore` and fixed Songs and Artists result totals (`filtered_row_count`) when searching `arank:` / `afrank:` on split same-name artists. Aurora NG **0.35.1** matches the same `sort:score..` / `sort:fscore..` direction and `artist_identity_key` grouping. See `docs/search.md`.
 
 ## Faster album tag saves and quieter background scans
 

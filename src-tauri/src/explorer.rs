@@ -4233,7 +4233,7 @@ mod tests {
             }
         };
 
-        // Bare sort:score and sort:..score put highest Album Score first (across solo + collabs),
+        // Bare sort:score and sort:score.. put highest Album Score first (across solo + collabs),
         // unscored albums last.
         let desc_all = [
             "hz_wip",
@@ -4247,12 +4247,12 @@ mod tests {
             desc_all
         );
         assert_eq!(
-            album_ids("aartist:Hans Zimmer AND sort:..score", Some(2)),
+            album_ids("aartist:Hans Zimmer AND sort:score..", Some(2)),
             desc_all
         );
-        // sort:score.. puts lowest Album Score first, still keeping unscored albums last.
+        // sort:..score puts lowest Album Score first, still keeping unscored albums last.
         assert_eq!(
-            album_ids("aartist:Hans Zimmer AND sort:score..", Some(2)),
+            album_ids("aartist:Hans Zimmer AND sort:..score", Some(2)),
             [
                 "hz_solo_mid",
                 "hz_collab",
@@ -4262,7 +4262,7 @@ mod tests {
             ]
         );
 
-        // Bare sort:fscore and sort:..fscore put highest 100%-rated Album Score first,
+        // Bare sort:fscore and sort:fscore.. put highest 100%-rated Album Score first,
         // placing unfinished (hz_wip) and unrated (hz_unrated) albums last.
         let desc_final = [
             "hz_solo_top",
@@ -4276,12 +4276,12 @@ mod tests {
             desc_final
         );
         assert_eq!(
-            album_ids("aartist:Hans Zimmer AND sort:..fscore", Some(2)),
+            album_ids("aartist:Hans Zimmer AND sort:fscore..", Some(2)),
             desc_final
         );
-        // sort:fscore.. puts lowest 100%-rated Album Score first, unfinished/unrated last.
+        // sort:..fscore puts lowest 100%-rated Album Score first, unfinished/unrated last.
         assert_eq!(
-            album_ids("aartist:Hans Zimmer AND sort:fscore..", Some(2)),
+            album_ids("aartist:Hans Zimmer AND sort:..fscore", Some(2)),
             [
                 "hz_solo_mid",
                 "hz_collab",

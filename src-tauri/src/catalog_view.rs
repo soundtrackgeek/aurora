@@ -23,12 +23,12 @@ pub(crate) enum ViewSort {
     Rating {
         descending: bool,
     },
-    /// Album Score, highest first (`sort:score` / `sort:..score`) or lowest
-    /// first (`sort:score..`). Albums without a score come last.
+    /// Album Score, highest first (`sort:score` / `sort:score..`) or lowest
+    /// first (`sort:..score`). Albums without a score come last.
     Score {
         descending: bool,
     },
-    /// Final Album Score only (`sort:fscore` / `sort:..fscore` / `sort:fscore..`):
+    /// Final Album Score only (`sort:fscore` / `sort:fscore..` / `sort:..fscore`):
     /// albums still being rated and unrated albums come last.
     FinalScore {
         descending: bool,
@@ -205,8 +205,15 @@ fn numeric_sort(name: &str, descending: bool) -> Option<ViewSort> {
         "ryear" => ViewSort::ReleaseYear { descending },
         "added" => ViewSort::Added { descending },
         "rating" => ViewSort::Rating { descending },
-        "score" => ViewSort::Score { descending },
-        "fscore" => ViewSort::FinalScore { descending },
+        // Best first for `score..` / `fscore..` (highest first), matching
+        // `rank..` / `frank..` / `arank..` / `afrank..`; `..score` / `..fscore`
+        // reverse to lowest first.
+        "score" => ViewSort::Score {
+            descending: !descending,
+        },
+        "fscore" => ViewSort::FinalScore {
+            descending: !descending,
+        },
         "minutes" => ViewSort::Minutes { descending },
         "plays" => ViewSort::Plays { descending },
         "love" => ViewSort::Love { descending },
@@ -236,7 +243,7 @@ fn parse_sort(value: &str, direction: Option<bool>) -> Result<ViewSort, String> 
         "" => return Err(format!("sort: needs a value. {SORT_HELP}")),
         "random" => return Ok(ViewSort::Random),
         "vibe" => return Ok(ViewSort::Vibe),
-        // Best first: highest score for `score`/`fscore` (same as `..score`/`..fscore`),
+        // Best first: highest score for `score`/`fscore` (same as `score..`/`fscore..`),
         // and #1 first for `rank`/`frank`/`arank`/`afrank` (same as `rank..`, etc.).
         "score" => return Ok(ViewSort::Score { descending: true }),
         "fscore" => return Ok(ViewSort::FinalScore { descending: true }),
@@ -945,11 +952,11 @@ mod tests {
         assert!(track_sort(ViewSort::FinalScore { descending: true }).is_err());
         for (query, expected) in [
             ("sort:score", ViewSort::Score { descending: true }),
-            ("sort:..score", ViewSort::Score { descending: true }),
-            ("sort:score..", ViewSort::Score { descending: false }),
+            ("sort:score..", ViewSort::Score { descending: true }),
+            ("sort:..score", ViewSort::Score { descending: false }),
             ("sort:fscore", ViewSort::FinalScore { descending: true }),
-            ("sort:..fscore", ViewSort::FinalScore { descending: true }),
-            ("sort:fscore..", ViewSort::FinalScore { descending: false }),
+            ("sort:fscore..", ViewSort::FinalScore { descending: true }),
+            ("sort:..fscore", ViewSort::FinalScore { descending: false }),
         ] {
             assert_eq!(split(query).1.sort, Some(expected), "{query}");
         }
