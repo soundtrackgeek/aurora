@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.86.3] - 2026-12-10
+
+### Fixed
+
+- **6.1 GB full-table catalog scans in `file_observations::refresh`**: added `CROSS JOIN` to the `REFRESH_CANDIDATES_SQL` lookup in `src-tauri/src/file_observations.rs` so SQLite drives from the small pending/observed track set by primary key (`<1 ms`) instead of scanning all 1.13M rows of `music-library.sqlite3` on every album detail refresh, genre refresh, and catalog view load — eliminating multi-minute I/O stalls during browsing and album tag saves.
+- **Stale file-observation pruning**: `file_observations::refresh` now prunes stale `aurora-file-observations.sqlite3` rows whose catalog `import_run_id` has moved on (while keeping current observations and still-cataloged missing-file records), preventing unbounded cache growth and thousands of wasted lookups on every view load.
+- **Continuous 5-second `PRAGMA quick_check` I/O storm in `aurora-state-sync`**: periodic background state-sync polls now read local metadata directly from `StateStore`, cache validated OneDrive snapshots keyed on file size, mtime, and SQLite's 100-byte header (`file_change_counter`), and skip background ticks while foreground tag edits or Music Library bridge calls are active — avoiding ~143 MB of full SQLite integrity scans every 5 seconds while still re-validating immediately whenever the remote file changes or before publishing.
+- **Tag Editor stalled in "Saving N MP3s…" behind pending catalog refreshes**: `TagEditor` no longer blocks saving or auto-renaming an album on an unrelated `onCatalogSync` refresh when the MP3 write is already projected locally (`pending`/`blocked`) or an auto-rename is about to sync and relocate the folder.
+
 ## [0.86.2] - 2026-12-10
 
 ### Fixed

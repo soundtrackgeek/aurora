@@ -28,6 +28,32 @@ const LOAD_ALBUM_SQL: &str = "INSERT INTO temp.aurora_verified_files
         ON t.file_path = o.directory AND t.filename = o.filename AND t.import_run_id = o.import_run_id
       WHERE t.album_id = ?1;";
 
+// Drive the lookup from the small pending/observed candidate set. Without CROSS JOIN,
+// SQLite can choose a full scan of the million-track catalog to probe the co-routine.
+const REFRESH_CANDIDATES_SQL: &str = "WITH candidates(id) AS (
+      SELECT t.id FROM aurora_state.pending_library_folder_sync p CROSS JOIN tracks t
+        ON t.file_path=p.directory AND (p.filename IS NULL OR p.filename=t.filename)
+      UNION SELECT track_id FROM temp.aurora_verified_files
+    ) SELECT t.file_path, t.filename, t.import_run_id FROM candidates c CROSS JOIN tracks t ON t.id=c.id
+      WHERE (?1 IS NULL OR t.album_id=?1)";
+
+// Observations whose catalog track has moved to a newer import_run_id (or disappeared)
+// can never match LOAD_SQL again. Missing-file observations stay as long as the track
+// is still cataloged so pending_deletion_paths can still report them.
+const STALE_OBSERVATIONS_SQL: &str = "SELECT o.directory, o.filename, o.import_run_id
+      FROM file_observations.observations o
+      WHERE (o.missing = 0 AND NOT EXISTS (
+               SELECT 1 FROM tracks t
+               WHERE t.file_path = o.directory
+                 AND t.filename = o.filename
+                 AND t.import_run_id = o.import_run_id
+             ))
+         OR (o.missing = 1 AND NOT EXISTS (
+               SELECT 1 FROM tracks t
+               WHERE t.file_path = o.directory
+                 AND t.filename = o.filename
+             ))";
+
 fn open(store: &StateStore) -> Result<Connection, String> {
     let connection = Connection::open(cache_path(store)).map_err(|e| e.to_string())?;
     connection
@@ -65,16 +91,9 @@ pub(crate) fn refresh(
     store: &StateStore,
     album_id: Option<&str>,
 ) -> Result<(), String> {
-    load_scope(connection, store, album_id)?;
+    let stale = load_scope(connection, store, album_id, album_id.is_none())?;
     let mut statement = connection
-        .prepare(
-            "WITH candidates(id) AS (
-      SELECT t.id FROM aurora_state.pending_library_folder_sync p CROSS JOIN tracks t
-        ON t.file_path=p.directory AND (p.filename IS NULL OR p.filename=t.filename)
-      UNION SELECT track_id FROM temp.aurora_verified_files
-    ) SELECT t.file_path, t.filename, t.import_run_id FROM candidates c JOIN tracks t ON t.id=c.id
-      WHERE (?1 IS NULL OR t.album_id=?1)",
-        )
+        .prepare(REFRESH_CANDIDATES_SQL)
         .map_err(|e| e.to_string())?;
     let rows = statement
         .query_map([album_id], |r| {
@@ -113,8 +132,24 @@ pub(crate) fn refresh(
         };
         observations.push((directory, filename, revision, missing, genre));
     }
+    if observations.is_empty() && stale.is_empty() {
+        return Ok(());
+    }
+    let has_updates = !observations.is_empty();
     let mut cache = open(store)?;
     let transaction = cache.transaction().map_err(|e| e.to_string())?;
+    if !stale.is_empty() {
+        let mut prune = transaction
+            .prepare(
+                "DELETE FROM observations WHERE directory = ?1 AND filename = ?2 AND import_run_id = ?3",
+            )
+            .map_err(|e| e.to_string())?;
+        for (directory, filename, revision) in stale {
+            prune
+                .execute(params![directory, filename, revision])
+                .map_err(|e| e.to_string())?;
+        }
+    }
     for (directory, filename, revision, missing, genre) in observations {
         transaction.execute("INSERT INTO observations VALUES (?1, ?2, ?3, ?4, ?5, ?6)
           ON CONFLICT(directory, filename) DO UPDATE SET
@@ -124,7 +159,10 @@ pub(crate) fn refresh(
           params![directory, filename, revision, missing, genre.is_some(), genre.flatten()]).map_err(|e| e.to_string())?;
     }
     transaction.commit().map_err(|e| e.to_string())?;
-    load_scope(connection, store, album_id)
+    if has_updates {
+        load_scope(connection, store, album_id, false)?;
+    }
+    Ok(())
 }
 
 pub(crate) fn record_deleted(
@@ -210,7 +248,7 @@ pub(crate) fn pending_deletion_paths(
 }
 
 pub(crate) fn load(connection: &Connection, store: &StateStore) -> Result<(), String> {
-    load_scope(connection, store, None)
+    load_scope(connection, store, None, false).map(|_| ())
 }
 
 pub(crate) fn load_album(
@@ -218,14 +256,15 @@ pub(crate) fn load_album(
     store: &StateStore,
     album_id: &str,
 ) -> Result<(), String> {
-    load_scope(connection, store, Some(album_id))
+    load_scope(connection, store, Some(album_id), false).map(|_| ())
 }
 
 fn load_scope(
     connection: &Connection,
     store: &StateStore,
     album_id: Option<&str>,
-) -> Result<(), String> {
+    collect_stale: bool,
+) -> Result<Vec<(String, String, i64)>, String> {
     open(store)?;
     connection
         .execute(
@@ -250,6 +289,22 @@ fn load_scope(
             } else {
                 connection.execute_batch(LOAD_SQL)
             }
+        })
+        .and_then(|()| {
+            if !collect_stale {
+                return Ok(Vec::new());
+            }
+            let mut statement = connection.prepare(STALE_OBSERVATIONS_SQL)?;
+            let rows = statement
+                .query_map([], |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, i64>(2)?,
+                    ))
+                })?
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(rows)
         });
     connection
         .pragma_update(None, "query_only", query_only)
@@ -405,5 +460,98 @@ mod tests {
             directory.path().join("offline").to_str().unwrap(),
             "bonus.mp3"
         ));
+    }
+
+    #[test]
+    fn refresh_candidates_drive_from_pending_and_observed_tracks_without_scanning_catalog() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(
+            "CREATE TABLE tracks(id INTEGER PRIMARY KEY, album_id TEXT, file_path TEXT, filename TEXT, import_run_id INTEGER);
+            CREATE INDEX idx_tracks_album_id ON tracks(album_id);
+            CREATE INDEX idx_tracks_file ON tracks(file_path, filename);
+            WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<10000)
+            INSERT INTO tracks SELECT x, CAST((x-1)/10 AS TEXT), 'folder-' || CAST((x-1)/10 AS TEXT), CAST(x AS TEXT) || '.mp3', 2 FROM n;
+            ATTACH DATABASE ':memory:' AS aurora_state;
+            CREATE TABLE aurora_state.pending_library_folder_sync(directory TEXT PRIMARY KEY, filename TEXT);
+            INSERT INTO aurora_state.pending_library_folder_sync VALUES ('folder-5', NULL);",
+        )
+        .unwrap();
+        db.execute_batch(TEMP_SCHEMA).unwrap();
+        db.execute(
+            "INSERT INTO temp.aurora_verified_files VALUES (51, 0, 1, 'Soundtrack')",
+            [],
+        )
+        .unwrap();
+
+        for album_scope in [Some("5"), Some("99"), None] {
+            let mut statement = db.prepare(REFRESH_CANDIDATES_SQL).unwrap();
+            let rows = statement
+                .query_map([album_scope], |r| r.get::<_, String>(1))
+                .unwrap()
+                .collect::<Result<Vec<_>, _>>()
+                .unwrap();
+            let steps = statement.get_status(rusqlite::StatementStatus::VmStep);
+            assert!(
+                steps < 1_000,
+                "refresh candidates for {album_scope:?} scanned the catalog ({steps} VM steps)"
+            );
+            let expected_len = if album_scope == Some("99") { 0 } else { 10 };
+            assert_eq!(rows.len(), expected_len);
+        }
+    }
+
+    #[test]
+    fn refresh_prunes_stale_observations_while_keeping_current_and_cataloged_missing_rows() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = StateStore::new(temp.path().join("state.sqlite3")).unwrap();
+        let directory = temp.path().to_string_lossy().into_owned();
+        let catalog = Connection::open_in_memory().unwrap();
+        catalog
+            .execute_batch(
+                "CREATE TABLE tracks(id INTEGER PRIMARY KEY, album_id TEXT, file_path TEXT, filename TEXT, import_run_id INTEGER);
+                 CREATE INDEX idx_tracks_album_id ON tracks(album_id);
+                 CREATE INDEX idx_tracks_file ON tracks(file_path, filename);",
+            )
+            .unwrap();
+        catalog
+            .execute(
+                "ATTACH DATABASE ?1 AS aurora_state",
+                [store.path().to_string_lossy().as_ref()],
+            )
+            .unwrap();
+        catalog
+            .execute(
+                "INSERT INTO tracks VALUES
+                    (1, 'a1', ?1, 'current.mp3', 5),
+                    (2, 'a1', ?1, 'reimported.mp3', 6),
+                    (3, 'a1', ?1, 'still-deleted.mp3', 6)",
+                [&directory],
+            )
+            .unwrap();
+        fs::write(temp.path().join("current.mp3"), []).unwrap();
+        fs::write(temp.path().join("reimported.mp3"), []).unwrap();
+        open(&store)
+            .unwrap()
+            .execute_batch(&format!(
+                "INSERT INTO observations VALUES
+                    ('{dir}', 'current.mp3', 5, 0, 1, 'Score'),
+                    ('{dir}', 'reimported.mp3', 4, 0, 1, 'Old'),
+                    ('{dir}', 'still-deleted.mp3', 4, 1, 0, NULL),
+                    ('{dir}', 'gone-from-catalog.mp3', 4, 1, 0, NULL);",
+                dir = directory.replace('\'', "''"),
+            ))
+            .unwrap();
+
+        refresh(&catalog, &store, None).unwrap();
+
+        let remaining: Vec<String> = open(&store)
+            .unwrap()
+            .prepare("SELECT filename FROM observations ORDER BY filename")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        assert_eq!(remaining, vec!["current.mp3", "still-deleted.mp3"]);
     }
 }

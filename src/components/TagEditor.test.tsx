@@ -244,6 +244,42 @@ describe("TagEditor", () => {
     })));
   });
 
+  it("finishes pending saves and starts auto-rename without waiting on a slow catalog refresh", async () => {
+    const neverSettlingRefresh = new Promise<void>(() => {});
+    const onCatalogSync = vi.fn().mockReturnValue(neverSettlingRefresh);
+    tagMocks.update.mockResolvedValue({
+      state: snapshot(),
+      tracks: updatedTracks(),
+      catalogSync: {
+        status: "pending",
+        message: "The verified MP3 edit is queued for Music Library.",
+        pendingFolderCount: 1,
+      },
+    });
+    renameMocks.rename.mockResolvedValue({
+      albumId: "album-1",
+      sourcePath: "D:\\Music\\Five for Fighting - America Town (2000)",
+      destinationPath: "D:\\Music\\Five for Fighting - America Town (1999)",
+      folderRenamed: true,
+      renamedFiles: 2,
+      warnings: [],
+    });
+    render(
+      <TagEditor
+        target={target}
+        onTracksChange={vi.fn()}
+        onCatalogSync={onCatalogSync}
+      />,
+    );
+
+    fireEvent.change(await screen.findByLabelText("Year"), { target: { value: "1999" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save 1 field to 2 MP3s" }));
+
+    expect(await screen.findByText(/Renamed the folder to Five for Fighting - America Town \(1999\) and 2 tracks\./)).toBeInTheDocument();
+    expect(onCatalogSync).toHaveBeenCalledTimes(1);
+    expect(renameMocks.rename).toHaveBeenCalledWith("album-1");
+  });
+
   it("reports when Music Library retries are paused without obscuring the MP3 save", async () => {
     tagMocks.update.mockResolvedValue({
       state: snapshot(),

@@ -599,6 +599,7 @@ export function TagEditor({ target, onTracksChange, onCatalogSync, onAlbumRename
     fields: EditableTagField[],
     values: EditableTagValues,
     artworkToken: string | null,
+    willRename: boolean,
   ): Promise<ManualTagEditorSaveResult> => {
     const result = await updateTagEditor(requestTarget, expected, fields, values, artworkToken);
     if (artworkToken && requestTarget.kind === "album") refreshAlbumArtwork(requestTarget.albumId);
@@ -629,10 +630,23 @@ export function TagEditor({ target, onTracksChange, onCatalogSync, onAlbumRename
       message = `${savedFiles} ${result.catalogSync.message ?? "Music Library update needs attention; automatic retries are paused."}`;
     }
     if (result.catalogSync && onCatalogSync) {
-      try {
-        await onCatalogSync(result.catalogSync);
-      } catch (error) {
+      const warn = (error: unknown) => {
         console.warn("Music Library updated, but Aurora could not refresh its catalog views yet", error);
+      };
+      if (result.catalogSync.status === "synced" && !willRename) {
+        try {
+          await onCatalogSync(result.catalogSync);
+        } catch (error) {
+          warn(error);
+        }
+      } else {
+        // Pending/blocked edits are already projected locally, and an auto-rename refreshes
+        // after relocating; don't stall the save button or delay rename behind an unrelated refresh.
+        try {
+          void Promise.resolve(onCatalogSync(result.catalogSync)).catch(warn);
+        } catch (error) {
+          warn(error);
+        }
       }
     }
     return { state: result.state, message };
@@ -644,12 +658,13 @@ export function TagEditor({ target, onTracksChange, onCatalogSync, onAlbumRename
     artworkToken: string | null,
     options?: { renameFolder: boolean },
   ): Promise<ManualTagEditorSaveResult> => {
-    const saved = await saveTags(expected, fields, values, artworkToken);
-    if (
-      !options?.renameFolder
-      || requestTarget.kind !== "album"
-      || !changesFolderNameTags(expected.tracks.map((track) => track.values), fields, values)
-    ) return saved;
+    const willRename = Boolean(
+      options?.renameFolder
+      && requestTarget.kind === "album"
+      && changesFolderNameTags(expected.tracks.map((track) => track.values), fields, values),
+    );
+    const saved = await saveTags(expected, fields, values, artworkToken, willRename);
+    if (!willRename || requestTarget.kind !== "album") return saved;
     // The tags are already saved, so a rename that fails is reported, never thrown.
     let renamed: LibraryAlbumRenameResult;
     try {

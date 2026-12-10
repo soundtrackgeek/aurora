@@ -143,6 +143,34 @@ fn prepare_state_from_snapshot(local_path: &Path, remote_path: &Path) -> Startup
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct RemoteFileStamp {
+    len: u64,
+    modified: Option<SystemTime>,
+    /// First 100 bytes of the SQLite file (includes the magic header, file change
+    /// counter at bytes 24..28, schema cookie at bytes 40..44, and user_version).
+    header: [u8; 100],
+}
+
+fn read_remote_stamp(path: &Path) -> Option<RemoteFileStamp> {
+    let wal_path = PathBuf::from(format!("{}-wal", path.to_string_lossy()));
+    if fs::metadata(&wal_path).is_ok_and(|meta| meta.len() > 0) {
+        return None;
+    }
+    let mut file = File::open(path).ok()?;
+    let metadata = file.metadata().ok()?;
+    let mut header = [0_u8; 100];
+    file.read_exact(&mut header).ok()?;
+    if &header[..16] != b"SQLite format 3\0" {
+        return None;
+    }
+    Some(RemoteFileStamp {
+        len: metadata.len(),
+        modified: metadata.modified().ok(),
+        header,
+    })
+}
+
 pub(crate) struct StateSyncService {
     store: StateStore,
     remote_path: PathBuf,
@@ -152,6 +180,9 @@ pub(crate) struct StateSyncService {
     album_order_revision: u64,
     last_album_merge_snapshot: Option<String>,
     last_diagnostic: Option<StateMirrorStatus>,
+    validated_remote: Option<(RemoteFileStamp, Option<SyncMetadata>)>,
+    #[cfg(test)]
+    remote_validation_count: usize,
 }
 
 impl StateSyncService {
@@ -171,6 +202,9 @@ impl StateSyncService {
             album_order_revision: 0,
             last_album_merge_snapshot: None,
             last_diagnostic: None,
+            validated_remote: None,
+            #[cfg(test)]
+            remote_validation_count: 0,
         })
     }
 
@@ -219,11 +253,37 @@ impl StateSyncService {
         }
 
         recover_pending_publication(self.store.path(), &self.remote_path)?;
-        let local = read_required_metadata(self.store.path())?;
+        let local = if bypass_throttle {
+            read_required_metadata(self.store.path())?
+        } else {
+            read_local_metadata(&self.store)?
+        };
         let remote_exists = self.remote_path.is_file();
         let remote = if remote_exists {
-            validate_database(&self.remote_path)?
+            let stamp = read_remote_stamp(&self.remote_path);
+            let cached = if !bypass_throttle
+                && let Some(current_stamp) = stamp.as_ref()
+                && let Some((cached_stamp, cached_meta)) = self.validated_remote.as_ref()
+                && cached_stamp == current_stamp
+            {
+                Some(cached_meta.clone())
+            } else {
+                None
+            };
+            if let Some(meta) = cached {
+                meta
+            } else {
+                #[cfg(test)]
+                {
+                    self.remote_validation_count += 1;
+                }
+                let validated = validate_database(&self.remote_path)?;
+                self.validated_remote = read_remote_stamp(&self.remote_path)
+                    .map(|fresh_stamp| (fresh_stamp, validated.clone()));
+                validated
+            }
         } else {
+            self.validated_remote = None;
             None
         };
 
@@ -336,6 +396,8 @@ impl StateSyncService {
             &local,
             expected_remote_snapshot,
         )?;
+        self.validated_remote =
+            read_remote_stamp(&self.remote_path).map(|stamp| (stamp, Some(result.clone())));
         self.allow_legacy_replace = false;
         self.startup_outcome = StartupSyncOutcome::None;
         Ok(self.status(
@@ -1113,6 +1175,11 @@ fn validate_database(path: &Path) -> Result<Option<SyncMetadata>, String> {
 fn read_required_metadata(path: &Path) -> Result<SyncMetadata, String> {
     validate_database(path)?
         .ok_or_else(|| "Aurora's local state is missing safe sync metadata.".to_owned())
+}
+
+fn read_local_metadata(store: &StateStore) -> Result<SyncMetadata, String> {
+    let connection = store.open()?;
+    read_metadata(&connection)
 }
 
 fn read_metadata(connection: &Connection) -> Result<SyncMetadata, String> {
@@ -1924,5 +1991,43 @@ mod tests {
         drop(desktop_sync);
         drop(desktop);
         let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn periodic_poll_skips_redundant_remote_quick_check_until_remote_changes() {
+        let root = tempfile::tempdir().expect("temporary root");
+        let desktop = StateStore::new(root.path().join("desktop.sqlite3")).expect("desktop state");
+        let remote = root.path().join("aurora-state.sqlite3");
+        let mut desktop_sync =
+            StateSyncService::new(desktop.clone(), remote.clone(), StartupSyncOutcome::None)
+                .expect("desktop sync");
+        assert_eq!(desktop_sync.sync_now(true).sync_state, "synced");
+        let validations_after_publish = desktop_sync.remote_validation_count;
+
+        // Idle background polls see the unchanged stamp and skip re-running PRAGMA quick_check.
+        assert_eq!(desktop_sync.sync_now(false).sync_state, "synced");
+        assert_eq!(desktop_sync.sync_now(false).sync_state, "synced");
+        assert_eq!(
+            desktop_sync.remote_validation_count,
+            validations_after_publish
+        );
+
+        // Even an in-place SQLite update on the remote file advances SQLite's header
+        // file_change_counter, forcing re-validation immediately on the next poll.
+        {
+            let connection = Connection::open(&remote).expect("open remote");
+            connection
+                .execute_batch(
+                    "UPDATE playback_state SET volume = 0.25 WHERE singleton = 1;
+                     UPDATE state_sync_meta SET generation = generation + 1, snapshot_id = 'peer-snap' WHERE singleton = 1;",
+                )
+                .expect("bump remote generation");
+        }
+        let status = desktop_sync.sync_now(false);
+        assert_eq!(status.sync_state, "remoteUpdate");
+        assert_eq!(
+            desktop_sync.remote_validation_count,
+            validations_after_publish + 1
+        );
     }
 }

@@ -109,6 +109,10 @@ impl NativeBackgroundTasks {
         let sync_app = app.clone();
         let mut sync_previous = None;
         self.schedule("aurora-state-sync", Duration::from_secs(5), move || {
+            let coordinator = sync_app.state::<LibrarySyncCoordinator>();
+            if coordinator.foreground_busy() {
+                return Ok(());
+            }
             let status = sync_app
                 .state::<LaptopState>()
                 .lock()
