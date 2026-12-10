@@ -134,6 +134,14 @@ pub(crate) enum AlbumSort {
     ReleaseYearDesc,
     RatingAsc,
     RatingDesc,
+    /// Album Score (`sort:score` / `sort:score..` / `sort:..score`); albums
+    /// without a score come last.
+    ScoreAsc,
+    ScoreDesc,
+    /// Final Album Score only (`sort:fscore` / `sort:fscore..` / `sort:..fscore`);
+    /// albums still being rated and unrated albums come last.
+    FinalScoreAsc,
+    FinalScoreDesc,
     /// The Rank on the album card, best first (`sort:rank`), provisional
     /// ones included; see `RANK_SORT_EXPRESSION`.
     RankAsc,
@@ -928,7 +936,8 @@ fn filtered_row_count(
     params: &[Value],
     explorer_name: &str,
 ) -> Result<u64, String> {
-    let count_sql = format!("SELECT COUNT(*) FROM ({filtered_sql}) AS filtered_rows");
+    let projected = crate::artist_identity::project_sql(connection, filtered_sql);
+    let count_sql = format!("SELECT COUNT(*) FROM ({projected}) AS filtered_rows");
     let count = connection
         .query_row(&count_sql, params_from_iter(params.iter()), |row| {
             row.get::<_, i64>(0)
@@ -1249,6 +1258,30 @@ fn album_sort(sort: AlbumSort) -> SortDefinition<'static> {
             descending: true,
             cursor_kind: CursorKind::NullableInteger,
         },
+        AlbumSort::ScoreAsc => SortDefinition {
+            cursor_tag: "album-score-asc",
+            expression: SCORE_SORT_EXPRESSION,
+            descending: false,
+            cursor_kind: CursorKind::NullableInteger,
+        },
+        AlbumSort::ScoreDesc => SortDefinition {
+            cursor_tag: "album-score-desc",
+            expression: SCORE_SORT_EXPRESSION,
+            descending: true,
+            cursor_kind: CursorKind::NullableInteger,
+        },
+        AlbumSort::FinalScoreAsc => SortDefinition {
+            cursor_tag: "album-final-score-asc",
+            expression: FINAL_SCORE_SORT_EXPRESSION,
+            descending: false,
+            cursor_kind: CursorKind::NullableInteger,
+        },
+        AlbumSort::FinalScoreDesc => SortDefinition {
+            cursor_tag: "album-final-score-desc",
+            expression: FINAL_SCORE_SORT_EXPRESSION,
+            descending: true,
+            cursor_kind: CursorKind::NullableInteger,
+        },
         AlbumSort::RankAsc => SortDefinition {
             cursor_tag: "album-rank-asc",
             expression: RANK_SORT_EXPRESSION,
@@ -1300,6 +1333,11 @@ fn album_sort(sort: AlbumSort) -> SortDefinition<'static> {
     }
 }
 
+/// Album Score scaled to integer micro-points for `sort:score`, including
+/// live rating edits; albums without a score are NULL and come last.
+const SCORE_SORT_EXPRESSION: &str = "CASE WHEN (CASE WHEN live.album_id IS NOT NULL THEN live.album_score ELSE a.album_score END) IS NOT NULL THEN CAST(ROUND((CASE WHEN live.album_id IS NOT NULL THEN live.album_score ELSE a.album_score END) * 1000000) AS INTEGER) END";
+/// The same for `sort:fscore`, NULL until every track is rated.
+const FINAL_SCORE_SORT_EXPRESSION: &str = "CASE WHEN (CASE WHEN live.album_id IS NOT NULL THEN live.album_score ELSE a.album_score END) IS NOT NULL AND COALESCE((SELECT live_state.total_tracks > 0 AND live_state.rated_tracks >= live_state.total_tracks FROM temp.aurora_live_album_rating_state AS live_state WHERE live_state.album_id = a.id), a.total_tracks > 0 AND a.rated_tracks >= a.total_tracks) THEN CAST(ROUND((CASE WHEN live.album_id IS NOT NULL THEN live.album_score ELSE a.album_score END) * 1000000) AS INTEGER) END";
 /// One integer per album for `sort:rank`: the Rank in the billions, less the
 /// Album Score in thousandths, so equal ranks put the higher score first and one
 /// keyset cursor pages through both. Albums without a Rank are NULL and come
@@ -4137,6 +4175,176 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn score_and_fscore_sorts_rank_across_collaborations_and_page_cleanly() {
+        let connection = fixture();
+        connection
+            .execute_batch(
+                "DELETE FROM tracks;
+                 DELETE FROM albums;
+                 INSERT INTO albums (id, album, album_artist_display, release_year, year,
+                     canonical_genre, total_tracks, rated_tracks, rating_completeness,
+                     loved_tracks, total_seconds, album_score, effective_album_rating)
+                 VALUES
+                   ('hz_solo_top', 'The Last Samurai', 'Hans Zimmer', 2003, 2003, 'Action', 11, 11, 1.0, 4, 3581, 64.73, 100),
+                   ('hz_solo_mid', 'Crimson Tide', 'Hans Zimmer', 1995, 1995, 'Action', 16, 16, 1.0, 2, 6289, 57.00, 100),
+                   ('hz_collab', 'Gladiator', 'Hans Zimmer & Lisa Gerrard', 2000, 2000, 'Action', 20, 20, 1.0, 5, 4800, 61.50, 100),
+                   ('hz_wip', 'Dune Part Two', 'Hans Zimmer', 2024, 2024, 'Sci-Fi', 10, 4, 0.4, 3, 3600, 72.10, 100),
+                   ('hz_unrated', 'Unscored', 'Hans Zimmer', 2025, 2025, 'Drama', 10, 0, 0.0, 0, 3000, NULL, NULL);
+                 INSERT INTO tracks (id, import_run_id, album_id, title, display_artist, album_artist_display,
+                     album, release_year, year, canonical_genre, file_path, filename,
+                     time_seconds, normalized_rating, love)
+                 VALUES
+                   (1, 1, 'hz_solo_top', 'A Way of Life', 'Hans Zimmer', 'Hans Zimmer', 'The Last Samurai', 2003, 2003, 'Action', 'M:\\HZ', '01.mp3', 240, 100, 'L'),
+                   (2, 1, 'hz_solo_mid', 'Roll Tide', 'Hans Zimmer', 'Hans Zimmer', 'Crimson Tide', 1995, 1995, 'Action', 'M:\\HZ', '02.mp3', 240, 100, ''),
+                   (3, 1, 'hz_collab', 'Now We Are Free', 'Hans Zimmer & Lisa Gerrard', 'Hans Zimmer & Lisa Gerrard', 'Gladiator', 2000, 2000, 'Action', 'M:\\HZ', '03.mp3', 254, 100, 'L'),
+                   (4, 1, 'hz_wip', 'Beginnings', 'Hans Zimmer', 'Hans Zimmer', 'Dune Part Two', 2024, 2024, 'Sci-Fi', 'M:\\HZ', '04.mp3', 180, 100, 'L'),
+                   (5, 1, 'hz_unrated', 'Silence', 'Hans Zimmer', 'Hans Zimmer', 'Unscored', 2025, 2025, 'Drama', 'M:\\HZ', '05.mp3', 180, NULL, '');
+                 DELETE FROM album_search_fts;
+                 INSERT INTO album_search_fts (album_id, album, album_artist_display, canonical_genre, publisher)
+                 SELECT id, album, album_artist_display, canonical_genre, '' FROM albums;
+                 DELETE FROM track_search_fts;
+                 INSERT INTO track_search_fts (track_id, album_id, title, display_artist, album_artist_display, album, canonical_genre, publisher)
+                 SELECT CAST(id AS TEXT), album_id, title, display_artist, album_artist_display, album, canonical_genre, '' FROM tracks;",
+            )
+            .unwrap();
+
+        let album_ids = |search: &str, page_size: Option<u16>| -> Vec<String> {
+            let mut ids = Vec::new();
+            let mut cursor = None;
+            loop {
+                let page = album_page_from_connection(
+                    &connection,
+                    AlbumPageRequest {
+                        search: Some(search.to_owned()),
+                        page_size,
+                        cursor,
+                        ..AlbumPageRequest::default()
+                    },
+                )
+                .unwrap_or_else(|error| panic!("{search}: {error}"));
+                ids.extend(page.items.into_iter().map(|album| album.id));
+                cursor = page.next_cursor;
+                if cursor.is_none() {
+                    return ids;
+                }
+            }
+        };
+
+        // Bare sort:score and sort:..score put highest Album Score first (across solo + collabs),
+        // unscored albums last.
+        let desc_all = [
+            "hz_wip",
+            "hz_solo_top",
+            "hz_collab",
+            "hz_solo_mid",
+            "hz_unrated",
+        ];
+        assert_eq!(
+            album_ids("aartist:Hans Zimmer AND sort:score", Some(2)),
+            desc_all
+        );
+        assert_eq!(
+            album_ids("aartist:Hans Zimmer AND sort:..score", Some(2)),
+            desc_all
+        );
+        // sort:score.. puts lowest Album Score first, still keeping unscored albums last.
+        assert_eq!(
+            album_ids("aartist:Hans Zimmer AND sort:score..", Some(2)),
+            [
+                "hz_solo_mid",
+                "hz_collab",
+                "hz_solo_top",
+                "hz_wip",
+                "hz_unrated"
+            ]
+        );
+
+        // Bare sort:fscore and sort:..fscore put highest 100%-rated Album Score first,
+        // placing unfinished (hz_wip) and unrated (hz_unrated) albums last.
+        let desc_final = [
+            "hz_solo_top",
+            "hz_collab",
+            "hz_solo_mid",
+            "hz_wip",
+            "hz_unrated",
+        ];
+        assert_eq!(
+            album_ids("aartist:Hans Zimmer AND sort:fscore", Some(2)),
+            desc_final
+        );
+        assert_eq!(
+            album_ids("aartist:Hans Zimmer AND sort:..fscore", Some(2)),
+            desc_final
+        );
+        // sort:fscore.. puts lowest 100%-rated Album Score first, unfinished/unrated last.
+        assert_eq!(
+            album_ids("aartist:Hans Zimmer AND sort:fscore..", Some(2)),
+            [
+                "hz_solo_mid",
+                "hz_collab",
+                "hz_solo_top",
+                "hz_unrated",
+                "hz_wip"
+            ]
+        );
+    }
+
+    #[test]
+    fn filtered_row_count_respects_split_artist_identities_for_artist_rank_search() {
+        let connection = fixture();
+        connection
+            .execute_batch(
+                "ALTER TABLE albums ADD COLUMN artist_identity_key TEXT;
+                 ALTER TABLE tracks ADD COLUMN artist_identity_key TEXT;
+                 CREATE TABLE artist_identities(id TEXT PRIMARY KEY, name_key TEXT, display_artist TEXT, disambiguation TEXT);
+                 INSERT INTO artist_identities VALUES
+                   ('zoo', 'zoo', 'Zoo', 'Norwegian group'),
+                   ('artist:france', 'zoo', 'Zoo', 'French group');
+                 DELETE FROM tracks;
+                 DELETE FROM albums;
+                 INSERT INTO albums (id, album, album_artist_display, artist_identity_key, release_year, year,
+                     canonical_genre, total_tracks, rated_tracks, rating_completeness,
+                     loved_tracks, total_seconds, album_score, effective_album_rating)
+                 VALUES
+                   ('no_1', 'Norsk 1', 'Zoo', 'zoo', 1980, 1980, 'Pop', 1, 1, 1.0, 0, 200, 90.0, 90),
+                   ('no_2', 'Norsk 2', 'Zoo', 'zoo', 1981, 1981, 'Pop', 1, 1, 1.0, 0, 200, 70.0, 80),
+                   ('fr_1', 'France 1', 'Zoo', 'artist:france', 1970, 1970, 'Rock', 1, 1, 1.0, 0, 200, 60.0, 75);
+                 INSERT INTO tracks (id, import_run_id, album_id, title, display_artist, album_artist_display,
+                     artist_identity_key, album, release_year, year, canonical_genre, file_path, filename,
+                     time_seconds, normalized_rating, love)
+                 VALUES
+                   (1, 1, 'no_1', 'Track NO 1', 'Zoo', 'Zoo', 'zoo', 'Norsk 1', 1980, 1980, 'Pop', 'M:\\Z', '01.mp3', 200, 90, ''),
+                   (2, 1, 'no_2', 'Track NO 2', 'Zoo', 'Zoo', 'zoo', 'Norsk 2', 1981, 1981, 'Pop', 'M:\\Z', '02.mp3', 200, 80, ''),
+                   (3, 1, 'fr_1', 'Track FR 1', 'Zoo', 'Zoo', 'artist:france', 'France 1', 1970, 1970, 'Rock', 'M:\\Z', '03.mp3', 200, 75, '');",
+            )
+            .unwrap();
+
+        // Both Zoo identities have their own afrank:1 album (no_1 and fr_1).
+        let tracks = track_page_from_connection(
+            &connection,
+            TrackPageRequest {
+                search: Some("afrank:1".to_owned()),
+                ..TrackPageRequest::default()
+            },
+            None,
+        )
+        .unwrap();
+        assert_eq!(tracks.items.len(), 2);
+        assert_eq!(tracks.total_count, 2);
+
+        let artists = artist_page_from_connection(
+            &connection,
+            ArtistPageRequest {
+                search: Some("afrank:1".to_owned()),
+                ..ArtistPageRequest::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(artists.items.len(), 2);
+        assert_eq!(artists.total_count, 2);
     }
 
     #[test]

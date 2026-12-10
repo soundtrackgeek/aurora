@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.86.0] - 2026-12-10
+
+### Added
+
+- **Sort Albums by Album Score**: added `sort:score` / `sort:..score` (highest first) and `sort:score..` (lowest first), plus `sort:fscore` / `sort:..fscore` / `sort:fscore..` for 100%-rated albums only (placing albums still being rated and unrated albums last), including live rating edits and keyset pagination. Useful for comparing solo and collaboration albums head-to-head (for example `aartist:Hans Zimmer AND sort:fscore`).
+
+### Fixed
+
+- **Split-artist search totals**: `filtered_row_count` now projects SQL through `artist_identity::project_sql` so Songs and Artists `total_count` headers match the returned rows when searching `arank:` or `afrank:` on catalogs with disambiguated same-name artists.
+
 ## [0.85.1] - 2026-12-09
 
 ### Fixed

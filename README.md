@@ -1,5 +1,9 @@
 # Aurora
 
+## Sort by Album Score and aligned artist identities
+
+Aurora **0.86.0** adds direct Album Score sorting in Albums: `sort:score` / `sort:..score` (highest first) and `sort:score..` (lowest first), plus `sort:fscore` / `sort:..fscore` / `sort:fscore..` for 100%-rated albums only (putting albums still being rated and unrated albums last). This makes it easy to rank an artist's discography head-to-head across both solo releases and collaborations (for example `aartist:Hans Zimmer AND sort:fscore`). It also fixes Songs and Artists result totals (`filtered_row_count`) when searching `arank:` / `afrank:` on split same-name artists. Aurora NG **0.35.0** adds the same `sort:score` / `sort:fscore` sorts and aligns Artist Rank grouping with Music Library's `artist_identity_key`. See `docs/search.md`.
+
 ## Faster album tag saves and quieter background scans
 
 Aurora **0.85.1** fixes multi-minute slowdowns when saving tags across an album and syncing to Music Library: background sound-descriptor rollups now ignore metadata-only tag syncs and join the catalog sequentially in memory instead of running a cross-database random-I/O join, background folder sync waits until active foreground tag edits finish writing every track, and the background Disc Total scanner yields to foreground edits/bridge work, skips unchanged pending targets, and remembers completed catalog passes.

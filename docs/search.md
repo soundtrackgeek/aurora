@@ -174,6 +174,8 @@ A `sort:` in the search replaces the **Sort** menu's choice while it is in the q
 | `sort:ryear..` / `sort:..ryear` | Release Year, oldest / newest first | ✓ | ✓ | — |
 | `sort:added..` / `sort:..added` | Order added to the library, oldest / newest first | ✓ | ✓ | — |
 | `sort:rating..` / `sort:..rating` | Rating, lowest / highest first (track rating in Songs, album rating in Albums) | ✓ | ✓ | — |
+| `sort:score` / `sort:..score` / `sort:score..` | Album Score, highest first (`sort:score` or `sort:..score`) or lowest first (`sort:score..`); unscored albums come last | — | ✓ | — |
+| `sort:fscore` / `sort:..fscore` / `sort:fscore..` | Final Album Score only (100%-rated albums), highest / lowest first; albums still being rated and unrated albums come last | — | ✓ | — |
 | `sort:minutes..` / `sort:..minutes` | Track duration, shortest / longest first | ✓ | — | — |
 | `sort:plays..` / `sort:..plays` | Plays, fewest / most first | ✓ | — | — |
 | `sort:love..` / `sort:..love` | Love state | ✓ | — | — |
@@ -306,7 +308,7 @@ Like `rank:`, `arank:` includes **provisional** ranks (white badge) for albums w
 
 Equal scores share a rank (1, 2, 2, 4). Bounds are positive whole numbers and inclusive. On Songs, `arank:` and `afrank:` match the tracks of albums with that Artist Rank.
 
-`sort:arank` orders Albums by the cover's Artist Rank (best first, higher Album Score first on ties, unrated albums last), and `sort:afrank` orders by final Artist Rank only (putting albums still being rated last). `sort:..arank` and `sort:..afrank` reverse the order while still placing unranked albums last. Both sorts are available in Albums only.
+`sort:arank` orders Albums by the cover's Artist Rank (best first, higher Album Score first on ties, unrated albums last), and `sort:afrank` orders by final Artist Rank only (putting albums still being rated last). `sort:..arank` and `sort:..afrank` reverse the order while still placing unranked albums last. To compare albums head-to-head across solo and collaboration credits (such as `aartist:Hans Zimmer`), use `sort:score` / `sort:..score` (or `sort:fscore` / `sort:..fscore` for 100%-rated albums only, and `sort:score..` / `sort:fscore..` for lowest first). All of these sorts are available in Albums only.
 
 ### Chart status and ranks
 

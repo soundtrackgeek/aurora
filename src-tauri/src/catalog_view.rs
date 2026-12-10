@@ -23,6 +23,16 @@ pub(crate) enum ViewSort {
     Rating {
         descending: bool,
     },
+    /// Album Score, highest first (`sort:score` / `sort:..score`) or lowest
+    /// first (`sort:score..`). Albums without a score come last.
+    Score {
+        descending: bool,
+    },
+    /// Final Album Score only (`sort:fscore` / `sort:..fscore` / `sort:fscore..`):
+    /// albums still being rated and unrated albums come last.
+    FinalScore {
+        descending: bool,
+    },
     Minutes {
         descending: bool,
     },
@@ -185,7 +195,7 @@ pub(crate) struct CatalogView {
     pub(crate) group: Option<CatalogGroup>,
 }
 
-const SORT_HELP: &str = "Use sort:random, sort:year.., sort:..year, sort:ryear.., sort:added.., sort:rating.., sort:rank, sort:frank, sort:arank, sort:afrank, sort:az, sort:za, sort:title az, sort:album az, sort:aartist za or sort:vibe.";
+const SORT_HELP: &str = "Use sort:random, sort:year.., sort:..year, sort:ryear.., sort:added.., sort:rating.., sort:score, sort:score.., sort:fscore, sort:fscore.., sort:rank, sort:frank, sort:arank, sort:afrank, sort:az, sort:za, sort:title az, sort:album az, sort:aartist za or sort:vibe.";
 const GROUP_HELP: &str = "Use group:genre, group:aartist, group:artist, group:album, group:publisher, group:country, group:year, group:ryear, group:decade, group:love, group:ar, group:sound, group:actor, group:director, group:writer, group:screenplay, group:creator or group:book.";
 
 /// Fields that order by a number and take `name..` / `..name`.
@@ -195,6 +205,8 @@ fn numeric_sort(name: &str, descending: bool) -> Option<ViewSort> {
         "ryear" => ViewSort::ReleaseYear { descending },
         "added" => ViewSort::Added { descending },
         "rating" => ViewSort::Rating { descending },
+        "score" => ViewSort::Score { descending },
+        "fscore" => ViewSort::FinalScore { descending },
         "minutes" => ViewSort::Minutes { descending },
         "plays" => ViewSort::Plays { descending },
         "love" => ViewSort::Love { descending },
@@ -224,7 +236,10 @@ fn parse_sort(value: &str, direction: Option<bool>) -> Result<ViewSort, String> 
         "" => return Err(format!("sort: needs a value. {SORT_HELP}")),
         "random" => return Ok(ViewSort::Random),
         "vibe" => return Ok(ViewSort::Vibe),
-        // Best first, the same as `sort:rank..`, `sort:frank..`, `sort:arank..` and `sort:afrank..`.
+        // Best first: highest score for `score`/`fscore` (same as `..score`/`..fscore`),
+        // and #1 first for `rank`/`frank`/`arank`/`afrank` (same as `rank..`, etc.).
+        "score" => return Ok(ViewSort::Score { descending: true }),
+        "fscore" => return Ok(ViewSort::FinalScore { descending: true }),
         "rank" => return Ok(ViewSort::Rank { descending: false }),
         "frank" => return Ok(ViewSort::FinalRank { descending: false }),
         "arank" => return Ok(ViewSort::ArtistRank { descending: false }),
@@ -378,6 +393,8 @@ fn sort_name(sort: ViewSort) -> &'static str {
         ViewSort::ReleaseYear { .. } => "ryear",
         ViewSort::Added { .. } => "added",
         ViewSort::Rating { .. } => "rating",
+        ViewSort::Score { .. } => "score",
+        ViewSort::FinalScore { .. } => "fscore",
         ViewSort::Minutes { .. } => "minutes",
         ViewSort::Plays { .. } => "plays",
         ViewSort::Love { .. } => "love",
@@ -440,7 +457,9 @@ pub(crate) fn track_sort(sort: ViewSort) -> Result<TrackSort, String> {
         ),
         // The explorer orders by the vibe score itself (`vibe_sort`).
         ViewSort::Vibe => TrackSort::default(),
-        other @ (ViewSort::Rank { .. }
+        other @ (ViewSort::Score { .. }
+        | ViewSort::FinalScore { .. }
+        | ViewSort::Rank { .. }
         | ViewSort::FinalRank { .. }
         | ViewSort::ArtistRank { .. }
         | ViewSort::FinalArtistRank { .. }) => {
@@ -469,6 +488,14 @@ pub(crate) fn album_sort(sort: ViewSort) -> Result<AlbumSort, String> {
         ViewSort::Rating { descending } => {
             pick(descending, AlbumSort::RatingAsc, AlbumSort::RatingDesc)
         }
+        ViewSort::Score { descending } => {
+            pick(descending, AlbumSort::ScoreAsc, AlbumSort::ScoreDesc)
+        }
+        ViewSort::FinalScore { descending } => pick(
+            descending,
+            AlbumSort::FinalScoreAsc,
+            AlbumSort::FinalScoreDesc,
+        ),
         ViewSort::Title { descending } | ViewSort::Album { descending } => {
             pick(descending, AlbumSort::TitleAsc, AlbumSort::TitleDesc)
         }
@@ -898,6 +925,34 @@ mod tests {
         );
         assert!(track_sort(ViewSort::ArtistRank { descending: false }).is_err());
         assert!(track_sort(ViewSort::FinalArtistRank { descending: false }).is_err());
+        assert_eq!(
+            album_sort(ViewSort::Score { descending: false }).unwrap(),
+            AlbumSort::ScoreAsc
+        );
+        assert_eq!(
+            album_sort(ViewSort::Score { descending: true }).unwrap(),
+            AlbumSort::ScoreDesc
+        );
+        assert_eq!(
+            album_sort(ViewSort::FinalScore { descending: false }).unwrap(),
+            AlbumSort::FinalScoreAsc
+        );
+        assert_eq!(
+            album_sort(ViewSort::FinalScore { descending: true }).unwrap(),
+            AlbumSort::FinalScoreDesc
+        );
+        assert!(track_sort(ViewSort::Score { descending: true }).is_err());
+        assert!(track_sort(ViewSort::FinalScore { descending: true }).is_err());
+        for (query, expected) in [
+            ("sort:score", ViewSort::Score { descending: true }),
+            ("sort:..score", ViewSort::Score { descending: true }),
+            ("sort:score..", ViewSort::Score { descending: false }),
+            ("sort:fscore", ViewSort::FinalScore { descending: true }),
+            ("sort:..fscore", ViewSort::FinalScore { descending: true }),
+            ("sort:fscore..", ViewSort::FinalScore { descending: false }),
+        ] {
+            assert_eq!(split(query).1.sort, Some(expected), "{query}");
+        }
         assert_eq!(
             split_catalog_view("aartist:Hans Zimmer AND sort:afrank").unwrap(),
             (
