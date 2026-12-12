@@ -8,11 +8,12 @@ use std::{
         Mutex,
         atomic::{AtomicU64, Ordering},
     },
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 pub(crate) const COVER_CACHE_BYTES: u64 = 1024 * 1024 * 1024;
 const MAX_THUMBNAIL_BYTES: u64 = 4 * 1024 * 1024;
+const MTIME_PERSIST_INTERVAL: Duration = Duration::from_secs(60);
 const DIRECTORIES: [&str; 4] = [
     "covers",
     "embedded-album-covers",
@@ -24,6 +25,7 @@ static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 struct Entry {
     bytes: u64,
     used: SystemTime,
+    persisted_used: SystemTime,
 }
 
 #[derive(Default)]
@@ -41,11 +43,18 @@ impl Index {
         }
     }
 
-    fn record(&mut self, path: PathBuf, bytes: u64, used: SystemTime) {
+    fn record(&mut self, path: PathBuf, bytes: u64, used: SystemTime, persisted_used: SystemTime) {
         self.forget(&path);
         self.bytes += bytes;
         self.oldest.insert((used, path.clone()));
-        self.entries.insert(path, Entry { bytes, used });
+        self.entries.insert(
+            path,
+            Entry {
+                bytes,
+                used,
+                persisted_used,
+            },
+        );
     }
 
     fn evict_to(&mut self, budget: u64) {
@@ -158,11 +167,8 @@ impl CoverCache {
                     continue;
                 };
                 if thumbnail_name(name) {
-                    index.record(
-                        path,
-                        metadata.len(),
-                        metadata.modified().unwrap_or(UNIX_EPOCH),
-                    );
+                    let modified = metadata.modified().unwrap_or(UNIX_EPOCH);
+                    index.record(path, metadata.len(), modified, modified);
                 } else if staged_name(&path) {
                     // Startup runs before any writes. Only Aurora's own staging
                     // names in these four device-local directories are removed.
@@ -188,12 +194,16 @@ impl CoverCache {
 
     pub(crate) fn read(&self, directory: &str, filename: &str) -> Option<Vec<u8>> {
         let path = self.path(directory, filename)?;
-        let mut guard = self.index.lock().unwrap_or_else(|error| error.into_inner());
-        let index = guard.get_or_insert_with(|| self.initialize());
-        let entry = index.entries.get(&path)?;
-        if entry.bytes == 0
-            || entry.bytes > MAX_THUMBNAIL_BYTES
-            || !path.parent().is_some_and(regular_directory)
+        let persisted_used = {
+            let mut guard = self.index.lock().unwrap_or_else(|error| error.into_inner());
+            let index = guard.get_or_insert_with(|| self.initialize());
+            let entry = index.entries.get(&path)?;
+            if entry.bytes == 0 || entry.bytes > MAX_THUMBNAIL_BYTES {
+                return None;
+            }
+            entry.persisted_used
+        };
+        if !path.parent().is_some_and(regular_directory)
             || !fs::symlink_metadata(&path)
                 .is_ok_and(|metadata| metadata.is_file() && !linked(&metadata))
         {
@@ -207,18 +217,35 @@ impl CoverCache {
             Ok(_) => return None,
             Err(error) => {
                 if error.kind() == io::ErrorKind::NotFound {
-                    index.forget(&path);
+                    let mut guard = self.index.lock().unwrap_or_else(|error| error.into_inner());
+                    if let Some(index) = guard.as_mut() {
+                        index.forget(&path);
+                    }
                 }
                 return None;
             }
         }
         let used = SystemTime::now();
         // mtime is our access timestamp, including on filesystems where atime is
-        // disabled. Persist it so LRU ordering survives an app restart.
-        if let Ok(file) = File::options().write(true).open(&path) {
-            let _ = file.set_times(FileTimes::new().set_modified(used));
+        // disabled. Persist it outside the index lock, throttled so repeated hits
+        // to recently used thumbnails skip redundant metadata writes.
+        let mut next_persisted = persisted_used;
+        let should_persist = used
+            .duration_since(persisted_used)
+            .unwrap_or(MTIME_PERSIST_INTERVAL)
+            >= MTIME_PERSIST_INTERVAL;
+        if should_persist
+            && let Ok(file) = File::options().write(true).open(&path)
+            && file.set_times(FileTimes::new().set_modified(used)).is_ok()
+        {
+            next_persisted = used;
         }
-        index.record(path, bytes.len() as u64, used);
+        let mut guard = self.index.lock().unwrap_or_else(|error| error.into_inner());
+        if let Some(index) = guard.as_mut()
+            && index.entries.contains_key(&path)
+        {
+            index.record(path, bytes.len() as u64, used, next_persisted);
+        }
         Some(bytes)
     }
 
@@ -230,32 +257,25 @@ impl CoverCache {
         if size == 0 || size > self.budget || size > MAX_THUMBNAIL_BYTES {
             return Ok(());
         }
-        let mut guard = self.index.lock().unwrap_or_else(|error| error.into_inner());
-        let index = guard.get_or_insert_with(|| self.initialize());
-        let parent = path.parent().expect("cache path has a parent");
-        fs::create_dir_all(parent)?;
-        if !regular_directory(parent) {
-            return Err(io::Error::other("Cover-cache directory is a link"));
-        }
-        // A concurrent decode may have already published this fingerprint.
-        if let Ok(metadata) = fs::symlink_metadata(&path) {
-            if !metadata.is_file() || linked(&metadata) {
-                return Err(io::Error::other("Cover-cache entry is not a regular file"));
-            }
+        // Ensure startup initialization has finished before staging a `.tmp` file,
+        // and skip staging I/O if a concurrent worker already published this entry.
+        {
+            let mut guard = self.index.lock().unwrap_or_else(|error| error.into_inner());
+            let index = guard.get_or_insert_with(|| self.initialize());
             if index.entries.contains_key(&path)
+                && let Ok(metadata) = fs::symlink_metadata(&path)
+                && metadata.is_file()
+                && !linked(&metadata)
                 && metadata.len() > 0
                 && metadata.len() <= MAX_THUMBNAIL_BYTES
             {
                 return Ok(());
             }
-            // Replace an empty/oversized cache entry rather than decoding the
-            // same source on every request. A failed removal stays counted.
-            fs::remove_file(&path)?;
         }
-        index.forget(&path);
-        index.evict_to(self.budget - size);
-        if index.bytes > self.budget - size {
-            return Ok(());
+        let parent = path.parent().expect("cache path has a parent");
+        fs::create_dir_all(parent)?;
+        if !regular_directory(parent) {
+            return Err(io::Error::other("Cover-cache directory is a link"));
         }
         let sequence = TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
         let temporary = path.with_extension(format!("{}-{sequence}.tmp", std::process::id()));
@@ -263,14 +283,51 @@ impl CoverCache {
             .write(true)
             .create_new(true)
             .open(&temporary)?;
-        let result = file.write_all(bytes);
-        drop(file);
-        let result = result.and_then(|()| fs::rename(&temporary, &path));
-        if result.is_err() {
+        if let Err(error) = file.write_all(bytes) {
+            drop(file);
             let _ = fs::remove_file(&temporary);
+            return Err(error);
         }
-        result?;
-        index.record(path, size, SystemTime::now());
+        drop(file);
+
+        let mut guard = self.index.lock().unwrap_or_else(|error| error.into_inner());
+        let index = guard.get_or_insert_with(|| self.initialize());
+        if !regular_directory(parent) {
+            let _ = fs::remove_file(&temporary);
+            return Err(io::Error::other("Cover-cache directory is a link"));
+        }
+        // A concurrent decode may have already published this fingerprint.
+        if let Ok(metadata) = fs::symlink_metadata(&path) {
+            if !metadata.is_file() || linked(&metadata) {
+                let _ = fs::remove_file(&temporary);
+                return Err(io::Error::other("Cover-cache entry is not a regular file"));
+            }
+            if index.entries.contains_key(&path)
+                && metadata.len() > 0
+                && metadata.len() <= MAX_THUMBNAIL_BYTES
+            {
+                let _ = fs::remove_file(&temporary);
+                return Ok(());
+            }
+            // Replace an empty/oversized cache entry rather than decoding the
+            // same source on every request. A failed removal stays counted.
+            if let Err(error) = fs::remove_file(&path) {
+                let _ = fs::remove_file(&temporary);
+                return Err(error);
+            }
+        }
+        index.forget(&path);
+        index.evict_to(self.budget - size);
+        if index.bytes > self.budget - size {
+            let _ = fs::remove_file(&temporary);
+            return Ok(());
+        }
+        if let Err(error) = fs::rename(&temporary, &path) {
+            let _ = fs::remove_file(&temporary);
+            return Err(error);
+        }
+        let now = SystemTime::now();
+        index.record(path, size, now, now);
         Ok(())
     }
 }
@@ -392,6 +449,33 @@ mod tests {
         assert!(cache.store("../archive", &name(1), &[1]).is_err());
         assert!(cache.store("covers", "../source.jpg", &[1]).is_err());
         assert_eq!(cache.read("covers", "../source.jpg"), None);
+    }
+
+    #[test]
+    fn recent_reads_skip_redundant_mtime_writes_while_updating_memory_lru() {
+        let root = tempfile::tempdir().unwrap();
+        let cache = CoverCache::new(root.path().to_owned(), 8);
+        cache.store("covers", &name(1), &[1; 4]).unwrap();
+        let first = root.path().join("covers").join(name(1));
+        let initial_mtime = fs::metadata(&first).unwrap().modified().unwrap();
+        thread::sleep(Duration::from_millis(25));
+        cache.store("covers", &name(2), &[2; 4]).unwrap();
+        let second = root.path().join("covers").join(name(2));
+        thread::sleep(Duration::from_millis(25));
+
+        // Reading `first` shortly after storing it refreshes its in-memory LRU
+        // position without rewriting its on-disk modification timestamp.
+        assert_eq!(cache.read("covers", &name(1)), Some(vec![1; 4]));
+        assert_eq!(
+            fs::metadata(&first).unwrap().modified().unwrap(),
+            initial_mtime
+        );
+
+        // Storing a third entry must therefore evict `second`, not `first`.
+        cache.store("covers", &name(3), &[3; 4]).unwrap();
+        assert!(first.exists());
+        assert!(!second.exists());
+        assert_eq!(disk_bytes(root.path()), 8);
     }
 
     #[cfg(windows)]

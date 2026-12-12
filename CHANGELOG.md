@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.86.5] - 2026-12-12
+
+### Changed
+
+- **Faster, lower-contention album cover loading**: cover lookups (`resolve_cover_archive_entry` and `embedded_cover_candidates` in `src-tauri/src/catalog.rs`) now open lightweight read-only catalog connections (`open_catalog_for_lookup`) instead of attaching the sonic analysis, sound descriptor, and Disc Total databases and creating temporary search views on every cover request.
+- **Parallel cover cache I/O with throttled mtime persistence**: `CoverCache::read` and `CoverCache::store` in `src-tauri/src/cover_cache.rs` now perform thumbnail file reads, temporary staging writes, and `mtime` updates outside the shared cache-index mutex, and throttle on-disk `mtime` writes to at most once every 60 seconds per thumbnail while still updating in-memory LRU order on every hit — preventing cover workers from serializing behind each other under disk contention.
+
 ## [0.86.4] - 2026-12-12
 
 ### Fixed

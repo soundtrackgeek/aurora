@@ -3553,7 +3553,7 @@ fn catalog_audio_path(directory: &str, filename: &str) -> Result<PathBuf, String
 }
 
 pub(crate) fn embedded_cover_candidates(album_id: &str) -> Result<Vec<PathBuf>, String> {
-    let connection = open_catalog(&default_catalog_path()?)?;
+    let connection = open_catalog_for_lookup(&default_catalog_path()?)?;
     embedded_cover_candidates_from_connection(&connection, album_id)
 }
 
@@ -3586,7 +3586,7 @@ pub(crate) fn resolve_cover_archive_entry(
         return Err("Album identity is invalid.".to_owned());
     }
     let path = default_catalog_path()?;
-    let connection = open_catalog(&path)?;
+    let connection = open_catalog_for_lookup(&path)?;
     cover_archive_entry(
         &connection,
         album_id,
