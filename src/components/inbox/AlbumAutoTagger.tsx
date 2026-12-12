@@ -17,7 +17,8 @@ import {
 import type { EditableTagField, EditableTagValues } from "../../tags";
 import { loadGenreNames } from "../../genres";
 import { GenreSuggestInput } from "../GenreSuggestInput";
-import { reconcileInboxTracks, type InboxTrackMatchStatus } from "../../inboxMatching";
+import { inboxTrackTitleSimilarity, reconcileInboxTracks, type InboxTrackMatchStatus } from "../../inboxMatching";
+import { UnmatchedFilePicker } from "./UnmatchedFilePicker";
 import { applyLibraryAutoTags, renameSummary, type LibraryAutoTagResult } from "../../libraryAutoTag";
 import "./Inbox.css";
 
@@ -176,11 +177,25 @@ export function AlbumAutoTagger({ albums, tracks, discogsConfigured, onOpenSetti
     const draft = manualDrafts.get(releaseIndex);
     if (draft !== undefined && unmatchedLocalIndices.includes(draft)) return draft;
     const releaseTrack = detail?.tracks[releaseIndex];
-    const sameNumber = unmatchedLocalIndices.filter((localIndex) => (
-      releaseTrack?.trackNumber !== null && tracks[localIndex]?.trackNumber === releaseTrack?.trackNumber
-    ));
+    if (!releaseTrack) return null;
+    // Multi-disc releases restart track numbers per disc, so a number alone only decides with a matching disc.
+    const sameNumber = unmatchedLocalIndices.filter((localIndex) => {
+      const local = tracks[localIndex];
+      return releaseTrack.trackNumber !== null && local?.trackNumber === releaseTrack.trackNumber
+        && (releaseTrack.discNumber === null || local.discNumber === null || local.discNumber === releaseTrack.discNumber);
+    });
     if (sameNumber.length === 1) return sameNumber[0];
+    const [best, second] = rankedUnmatchedIndices(releaseIndex);
+    if (best && best.similarity >= 0.5 && (!second || best.similarity - second.similarity >= 0.15)) return best.localIndex;
     return unmatchedLocalIndices.length === 1 ? unmatchedLocalIndices[0] : null;
+  }
+
+  /** Unmatched local files, most similar title to the release track first. */
+  function rankedUnmatchedIndices(releaseIndex: number): Array<{ localIndex: number; similarity: number }> {
+    const releaseTrack = detail?.tracks[releaseIndex];
+    return unmatchedLocalIndices
+      .map((localIndex) => ({ localIndex, similarity: releaseTrack && tracks[localIndex] ? inboxTrackTitleSimilarity(tracks[localIndex], releaseTrack) : 0 }))
+      .sort((left, right) => right.similarity - left.similarity || left.localIndex - right.localIndex);
   }
 
   function setManualDraft(releaseIndex: number, value: string) {
@@ -354,7 +369,7 @@ export function AlbumAutoTagger({ albums, tracks, discogsConfigured, onOpenSetti
           const unresolved = (match.status === "missing" || match.status === "ambiguous") && match.releaseIndex !== null;
           const proposedIndex = unresolved ? proposedLocalIndex(match.releaseIndex as number) : null;
           const proposedTrack = proposedIndex === null ? null : tracks[proposedIndex];
-          return <tr key={`${match.localIndex ?? "none"}:${match.releaseIndex ?? "none"}:${rowIndex}`} className={`inbox-track-match inbox-track-match--${match.status}`}><td>{releaseTrack?.trackNumber ?? track?.trackNumber ?? "—"}</td><td title={track?.fileName}>{unresolved ? <select aria-label={`Local file for ${releaseTrack?.title ?? "unresolved release track"}`} value={proposedIndex ?? ""} onChange={(event) => setManualDraft(match.releaseIndex as number, event.target.value)}><option value="">Choose unmatched file</option>{unmatchedLocalIndices.map((localIndex) => <option key={tracks[localIndex]?.path} value={localIndex}>{tracks[localIndex]?.fileName}</option>)}</select> : track?.fileName ?? "—"}</td><td>{track?.title ?? proposedTrack?.title ?? "—"}</td><td>{match.localIndex !== null && releaseTrack ? <input aria-label={`Release title ${match.localIndex + 1}`} value={trackTitles[match.localIndex] ?? ""} onChange={(event) => setTrackTitles((current) => current.map((value, itemIndex) => itemIndex === match.localIndex ? event.target.value : value))} /> : releaseTrack?.title ?? "—"}</td><td><span className={`inbox-track-status inbox-track-status--${match.status}`}>{trackMatchIcon(match.status)}{trackMatchLabel(match.status)}</span></td><td className="inbox-track-action">{removable ? <input type="checkbox" aria-label={`Remove unmatched ${track.fileName}`} checked={removeExtraPaths.has(track.path)} onChange={() => setRemoveExtraPaths((current) => { const next = new Set(current); if (next.has(track.path)) next.delete(track.path); else next.add(track.path); setConfirmRemoval(false); return next; })} /> : unresolved ? <button type="button" disabled={proposedIndex === null} onClick={() => { if (proposedIndex !== null) confirmManualMatch(match.releaseIndex as number, proposedIndex); }}><Check aria-hidden="true" />Confirm match</button> : match.status === "confirmed" && match.releaseIndex !== null ? <button type="button" onClick={() => undoManualMatch(match.releaseIndex as number)}>Undo</button> : "—"}</td></tr>;
+          return <tr key={`${match.localIndex ?? "none"}:${match.releaseIndex ?? "none"}:${rowIndex}`} className={`inbox-track-match inbox-track-match--${match.status}`}><td>{releaseTrack?.trackNumber ?? track?.trackNumber ?? "—"}</td><td title={track?.fileName}>{unresolved ? <UnmatchedFilePicker label={`Local file for ${releaseTrack?.title ?? "unresolved release track"}`} value={proposedIndex} options={rankedUnmatchedIndices(match.releaseIndex as number).flatMap(({ localIndex }) => tracks[localIndex] ? [{ localIndex, track: tracks[localIndex] }] : [])} onChange={(localIndex) => setManualDraft(match.releaseIndex as number, localIndex === null ? "" : String(localIndex))} /> : track?.fileName ?? "—"}</td><td>{track?.title ?? proposedTrack?.title ?? "—"}</td><td>{match.localIndex !== null && releaseTrack ? <input aria-label={`Release title ${match.localIndex + 1}`} value={trackTitles[match.localIndex] ?? ""} onChange={(event) => setTrackTitles((current) => current.map((value, itemIndex) => itemIndex === match.localIndex ? event.target.value : value))} /> : releaseTrack?.title ?? "—"}</td><td><span className={`inbox-track-status inbox-track-status--${match.status}`}>{trackMatchIcon(match.status)}{trackMatchLabel(match.status)}</span></td><td className="inbox-track-action">{removable ? <input type="checkbox" aria-label={`Remove unmatched ${track.fileName}`} checked={removeExtraPaths.has(track.path)} onChange={() => setRemoveExtraPaths((current) => { const next = new Set(current); if (next.has(track.path)) next.delete(track.path); else next.add(track.path); setConfirmRemoval(false); return next; })} /> : unresolved ? <button type="button" disabled={proposedIndex === null} onClick={() => { if (proposedIndex !== null) confirmManualMatch(match.releaseIndex as number, proposedIndex); }}><Check aria-hidden="true" />Confirm match</button> : match.status === "confirmed" && match.releaseIndex !== null ? <button type="button" onClick={() => undoManualMatch(match.releaseIndex as number)}>Undo</button> : "—"}</td></tr>;
         }) : null}</tbody></table>
       </section>
     </div>

@@ -56,6 +56,24 @@ export function normalizeInboxTrackTitle(value: string | null | undefined): stri
   return collapseInitialismRuns(normalized).replace(LEADING_ARTICLE, "");
 }
 
+const BRACKETED_ANNOTATION = /\([^)]*\)|\[[^\]]*\]|\{[^}]*\}/gu;
+
+/**
+ * The title without its bracketed annotations, so a local "Wastelands Loader (From "the Last Ninja")"
+ * meets a release's plain "Wastelands Loader". Falls back to the full title when nothing else is left.
+ */
+export function coreInboxTrackTitle(value: string | null | undefined): string {
+  const core = normalizeInboxTrackTitle((value ?? "").replace(BRACKETED_ANNOTATION, " "));
+  return core || normalizeInboxTrackTitle(value);
+}
+
+/** A local track's title, or its filename without the extension and leading track number. */
+export function localInboxTrackTitle(track: Pick<InboxTrack, "title" | "fileName"> | undefined): string {
+  if (!track) return "";
+  if (track.title?.trim()) return track.title;
+  return track.fileName.replace(/\.[^.]+$/u, "").replace(/^\s*(?:\d+\s*[-.]\s*)?\d+\s*(?:[-._]\s*|\s+)/u, "");
+}
+
 function titleTokens(value: string): Set<string> {
   return new Set(value.split(" ").filter(Boolean));
 }
@@ -73,6 +91,15 @@ function titleSimilarity(left: string, right: string): number {
   return union ? intersection / union : 0;
 }
 
+/** How alike a local and release title are (0–1), on full titles or with bracketed annotations dropped. */
+export function inboxTrackTitleSimilarity(local: Pick<InboxTrack, "title" | "fileName">, release: Pick<ReleaseTrack, "title">): number {
+  const localTitle = localInboxTrackTitle(local);
+  return Math.max(
+    titleSimilarity(normalizeInboxTrackTitle(localTitle), normalizeInboxTrackTitle(release.title)),
+    titleSimilarity(coreInboxTrackTitle(localTitle), coreInboxTrackTitle(release.title)),
+  );
+}
+
 function durationDifference(local: InboxTrack, release: ReleaseTrack): number | null {
   if (local.durationMs === null || local.durationMs === undefined || release.durationMs === null) return null;
   return Math.abs(local.durationMs - release.durationMs);
@@ -82,10 +109,12 @@ function exactCandidate(
   localTracks: readonly InboxTrack[],
   releaseTrack: ReleaseTrack,
   availableLocalIndices: readonly number[],
+  normalize: (value: string | null | undefined) => string = normalizeInboxTrackTitle,
 ): { localIndex: number | null; ambiguous: boolean } {
-  const normalizedReleaseTitle = normalizeInboxTrackTitle(releaseTrack.title);
+  const normalizedReleaseTitle = normalize(releaseTrack.title);
+  if (!normalizedReleaseTitle) return { localIndex: null, ambiguous: false };
   const titleMatches = availableLocalIndices.filter((localIndex) => (
-    normalizeInboxTrackTitle(localTracks[localIndex]?.title ?? localTracks[localIndex]?.fileName) === normalizedReleaseTitle
+    normalize(localInboxTrackTitle(localTracks[localIndex])) === normalizedReleaseTitle
   ));
   if (titleMatches.length === 1) return { localIndex: titleMatches[0], ambiguous: false };
   if (titleMatches.length < 2) return { localIndex: null, ambiguous: false };
@@ -139,16 +168,27 @@ export function reconcileInboxTracks(
     }
   }
 
+  // Titles that agree once bracketed annotations are dropped ("Wastelands (From "the Last Ninja")").
+  for (let releaseIndex = 0; releaseIndex < releaseTracks.length; releaseIndex += 1) {
+    if (matchedRelease.has(releaseIndex) || ambiguousReleaseIndices.has(releaseIndex)) continue;
+    const available = localTracks.map((_, index) => index).filter((index) => !matchedLocal.has(index));
+    const candidate = exactCandidate(localTracks, releaseTracks[releaseIndex], available, coreInboxTrackTitle);
+    if (candidate.ambiguous) {
+      ambiguousReleaseIndices.add(releaseIndex);
+    } else if (candidate.localIndex !== null) {
+      matchedLocal.add(candidate.localIndex);
+      matchedRelease.add(releaseIndex);
+      matches.push({ localIndex: candidate.localIndex, releaseIndex, status: "likely" });
+    }
+  }
+
   for (let releaseIndex = 0; releaseIndex < releaseTracks.length; releaseIndex += 1) {
     if (matchedRelease.has(releaseIndex) || ambiguousReleaseIndices.has(releaseIndex)) continue;
     const localIndex = releaseIndex;
     if (localIndex >= localTracks.length || matchedLocal.has(localIndex)) continue;
     const local = localTracks[localIndex];
     const release = releaseTracks[releaseIndex];
-    const similarity = titleSimilarity(
-      normalizeInboxTrackTitle(local.title ?? local.fileName),
-      normalizeInboxTrackTitle(release.title),
-    );
+    const similarity = inboxTrackTitleSimilarity(local, release);
     const duration = durationDifference(local, release);
     if (similarity >= 0.6 || (similarity >= 0.45 && duration !== null && duration <= 8_000)) {
       matchedLocal.add(localIndex);

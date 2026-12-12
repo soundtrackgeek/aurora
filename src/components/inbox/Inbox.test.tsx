@@ -700,7 +700,14 @@ describe("Inbox", () => {
 
     expect(await screen.findByText("9 of 10 release tracks matched")).toBeInTheDocument();
     expect(screen.getByText(/1 extra local track/u)).toBeInTheDocument();
-    expect(screen.getByRole("combobox", { name: "Local file for Kahlua Conflusion" })).toHaveValue("1");
+    const picker = screen.getByRole("combobox", { name: "Local file for Kahlua Conflusion" });
+    expect(picker).toHaveTextContent("02 - Kahlua Confusion.mp3");
+    fireEvent.click(picker);
+    const list = screen.getByRole("listbox", { name: "Local file for Kahlua Conflusion" });
+    expect(within(list).getByRole("option", { name: /Kahlua Confusion\.mp3/u })).toHaveAttribute("aria-selected", "true");
+    fireEvent.click(within(list).getByRole("option", { name: /Kahlua Confusion\.mp3/u }));
+    expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
+    expect(picker).toHaveTextContent("02 - Kahlua Confusion.mp3");
     fireEvent.click(screen.getByRole("button", { name: "Confirm match" }));
 
     expect(screen.getByText("10 of 10 release tracks matched")).toBeInTheDocument();

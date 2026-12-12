@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.86.4] - 2026-12-12
+
+### Fixed
+
+- **Album Auto-Tagger "Choose unmatched file" list did not open**: the per-track file chooser for unresolved release tracks is now an in-page list (`UnmatchedFilePicker`, shown in the browser top layer through the Popover API) instead of a native `<select>`, whose OS popup could fail to open inside the desktop WebView. It ranks unmatched files by title similarity to the release track, shows each file's disc and track number, and supports the arrow keys, Home/End and Escape (which closes only the list, not the tagger).
+- **Annotated local titles left unmatched**: the Auto-Tagger now runs a second matching pass that ignores bracketed annotations, so local tracks such as `Wastelands Loader (From "the Last Ninja")` match a release's plain `Wastelands Loader` automatically (shown as **Likely match**). Duplicate core titles are still resolved by disc and track number, then duration, and a plain title and its annotated twin (`Wastelands` / `Wastelands (Live)`) still match exactly when the release lists both. Untagged files fall back to their filename without the extension and leading track number.
+- **Multi-disc proposals**: the suggested file for an unresolved release track now requires the same disc as well as track number (releases restart numbering per disc), and otherwise proposes a clearly best title match.
+
 ## [0.86.3] - 2026-12-10
 
 ### Fixed

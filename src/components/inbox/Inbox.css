@@ -216,3 +216,17 @@
 .inbox-release-art--empty small { max-width: 100%; padding: 0 4px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: max(var(--aurora-font-min), calc(8px + var(--aurora-font-offset))); color: #d9e0e9; }
 .inbox-release-art--empty.has-pick { border-style: solid; }
 .inbox-tagger.inbox-tagger--loading { height: auto; min-height: 0; }.inbox-tagger--loading > .inbox-tagger__status, .inbox-tagger--loading > .inbox-tagger__error { margin: 16px 18px 20px; }
+.inbox-file-picker { min-width: 0; }
+.inbox-file-picker__button { display: flex; align-items: center; gap: 6px; width: 100%; height: 24px; min-width: 0; padding: 0 6px 0 8px; border: 1px solid var(--border); border-radius: 5px; background: #080f17; color: #dce2eb; font: inherit; text-align: left; cursor: pointer; }
+.inbox-file-picker__button:hover, .inbox-file-picker__button[aria-expanded="true"] { border-color: rgba(177,115,224,.45); }
+.inbox-file-picker__button span { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.inbox-file-picker__button svg { flex: none; width: 12px; height: 12px; color: var(--subtle); }
+.inbox-file-picker__list { position: fixed; z-index: 400; inset: auto; margin: 0; max-width: min(560px, calc(100vw - 16px)); padding: 4px; overflow-y: auto; border: 1px solid rgba(177,115,224,.35); border-radius: 7px; background: #0b141f; color: #dce2eb; box-shadow: 0 14px 40px rgba(0,0,0,.6); font-size: max(var(--aurora-font-min), calc(8px + var(--aurora-font-offset))); }
+.inbox-file-picker__list > button { display: grid; grid-template-columns: 34px minmax(0,1fr) 12px; align-items: center; gap: 6px; width: 100%; min-height: 24px; padding: 3px 6px; border: 0; border-radius: 4px; background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.inbox-file-picker__list > button:hover, .inbox-file-picker__list > button:focus-visible { outline: none; background: rgba(120,53,175,.28); }
+.inbox-file-picker__list > button[aria-selected="true"] { color: #e5d5f2; }
+.inbox-file-picker__list > .inbox-file-picker__clear { display: block; color: var(--subtle); }
+.inbox-file-picker__position { color: #8e9aaa; font-variant-numeric: tabular-nums; }
+.inbox-file-picker__name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.inbox-file-picker__list svg { width: 12px; height: 12px; color: #65d797; }
+.inbox-file-picker__empty { margin: 4px 6px; color: var(--subtle); }

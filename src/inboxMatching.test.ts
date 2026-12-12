@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { InboxTrack, ReleaseTrack } from "./inbox";
-import { normalizeInboxTrackTitle, reconcileInboxTracks } from "./inboxMatching";
+import { coreInboxTrackTitle, localInboxTrackTitle, normalizeInboxTrackTitle, reconcileInboxTracks } from "./inboxMatching";
 
 function local(title: string, trackNumber: number, durationMs = 200_000): InboxTrack {
   return {
@@ -74,5 +74,34 @@ describe("Inbox release reconciliation", () => {
     expect(reconcileInboxTracks(localTracks, releaseTracks, [{ localIndex: 1, releaseIndex: 1 }])).toMatchObject({
       matchedCount: 2, confirmedCount: 1, extraCount: 0, missingCount: 0, cleanupSafe: true,
     });
+  });
+
+  it("matches local titles carrying a bracketed annotation the release omits, across discs", () => {
+    const names = ["Wastelands Loader", "Wastelands", "The Wilderness Loader", "The Wilderness"];
+    const locals = [...names, ...names].map((name, index) => ({
+      ...local(`${name} (From "the ${index < 4 ? "Last" : "Second"} Ninja")`, (index % 4) + 1),
+      path: `C:\\Inbox\\${index}.mp3`,
+      discNumber: index < 4 ? 1 : 2,
+    }));
+    const releases = [...names, ...names].map((name, index) => ({ ...release(name, (index % 4) + 1), discNumber: index < 4 ? 1 : 2, discTotal: 2 }));
+    const result = reconcileInboxTracks(locals, releases);
+
+    expect(result).toMatchObject({ matchedCount: 8, extraCount: 0, missingCount: 0, ambiguousCount: 0, cleanupSafe: true });
+    for (let index = 0; index < 8; index += 1) {
+      expect(result.rows.find((row) => row.releaseIndex === index)?.localIndex).toBe(index);
+    }
+    expect(result.rows.every((row) => row.status === "likely")).toBe(true);
+  });
+
+  it("keeps a plain title and its annotated twin apart when both exist", () => {
+    const result = reconcileInboxTracks([local("Wastelands", 1), local("Wastelands (Live)", 2)], [release("Wastelands", 1), release("Wastelands (Live)", 2)]);
+    expect(result).toMatchObject({ matchedCount: 2, exactCount: 2 });
+  });
+
+  it("reduces titles to their core and filenames to their title", () => {
+    expect(coreInboxTrackTitle('Wastelands Loader (From "the Last Ninja") [2016]')).toBe("wastelands loader");
+    expect(coreInboxTrackTitle("(Intro)")).toBe("intro");
+    expect(localInboxTrackTitle({ title: null, fileName: "1-01 - Wastelands Loader.mp3" })).toBe("Wastelands Loader");
+    expect(localInboxTrackTitle({ title: null, fileName: "1979.mp3" })).toBe("1979");
   });
 });
