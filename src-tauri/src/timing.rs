@@ -90,6 +90,37 @@ fn enqueue(sender: &SyncSender<Event>, mut event: Event, dropped: &AtomicU64) {
     }
 }
 
+/// Records one completed observation that has no span of its own, such as a statement that
+/// held a database snapshot too long. `context` may be longer than a span's (up to 2,000
+/// characters) so a whole statement fits.
+pub(crate) fn record(operation: &'static str, context: &str, elapsed: Duration) {
+    if let Some(sender) = SENDER.get() {
+        enqueue(sender, observation(operation, context, elapsed), &DROPPED);
+    }
+}
+
+fn observation(operation: &'static str, context: &str, elapsed: Duration) -> Event {
+    let thread = std::thread::current();
+    let elapsed_ms = elapsed.as_millis() as u64;
+    Event {
+        timestamp_ms: crate::state_sync::now_ms(),
+        process_id: std::process::id(),
+        thread_id: match thread.name() {
+            Some(name) => format!("{name} {:?}", thread.id()),
+            None => format!("{:?}", thread.id()),
+        },
+        version: env!("CARGO_PKG_VERSION"),
+        span_id: SEQUENCE.fetch_add(1, Ordering::Relaxed),
+        operation,
+        context: context.chars().take(2_000).collect(),
+        stage: "observed",
+        event: "slow",
+        elapsed_ms,
+        stage_ms: elapsed_ms,
+        dropped_events: 0,
+    }
+}
+
 pub(crate) struct Span {
     sender: Option<SyncSender<Event>>,
     id: u64,
@@ -318,6 +349,22 @@ mod tests {
         let last = records.last().unwrap();
         assert_eq!(last["stage"], "playback_lock_held");
         assert_eq!(last["event"], "returned_without_success");
+    }
+
+    #[test]
+    fn observations_carry_duration_thread_name_and_long_context() {
+        let long = "x".repeat(3_000);
+        let event = std::thread::Builder::new()
+            .name("aurora-catalog".into())
+            .spawn(move || observation("catalog.slow_query", &long, Duration::from_millis(61_250)))
+            .unwrap()
+            .join()
+            .unwrap();
+        assert_eq!(event.operation, "catalog.slow_query");
+        assert_eq!(event.event, "slow");
+        assert_eq!((event.elapsed_ms, event.stage_ms), (61_250, 61_250));
+        assert!(event.thread_id.starts_with("aurora-catalog ThreadId("));
+        assert_eq!(event.context.len(), 2_000);
     }
 
     #[test]

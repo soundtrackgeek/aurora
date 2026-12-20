@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.86.7] - 2026-12-20
+
+### Added
+
+- **Slow catalog read diagnostics**: Aurora now profiles every connection it opens to Music Library's catalog (`src-tauri/src/catalog_trace.rs`, registered once at startup through SQLite's auto-extension hook, so every open path is covered). Any statement that keeps its read snapshot for at least 2 seconds, from its first step until it is reset (including time spent handling rows), is written to `aurora-timing.jsonl` as a `catalog.slow_query` event. Each event records the thread name, the time held, full-table-scan steps, sorts, automatic indexes, VM steps, and the statement's SQL with collapsed whitespace (bound values are not logged). Long reads like these block Music Library's pre-backup checkpoint and stalled **Remove Album** and **Move to Inbox**; the events identify the query responsible. Other Aurora databases are not profiled.
+
 ## [0.86.6] - 2026-12-20
 
 ### Fixed

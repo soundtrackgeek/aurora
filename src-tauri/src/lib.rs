@@ -6,6 +6,7 @@ mod artwork;
 mod assistant;
 mod audio_settings;
 mod catalog;
+mod catalog_trace;
 mod catalog_view;
 mod chart_identity;
 mod chart_song_match;
@@ -2485,6 +2486,11 @@ pub fn run() {
                 let _ = connections::connect_music_shares(&connections::active());
             });
             timing::initialize(&state_directory);
+            // Before any catalog connection opens: record reads that hold a catalog snapshot
+            // long enough to stall Music Library's checkpoint (album removals and moves).
+            if let Ok(catalog_path) = connections::native_catalog_path() {
+                catalog_trace::install(&catalog_path);
+            }
             let state_path = state_directory.join("aurora-state.sqlite3");
             let remote_state_path =
                 state_sync::default_remote_state_path().map_err(std::io::Error::other)?;
