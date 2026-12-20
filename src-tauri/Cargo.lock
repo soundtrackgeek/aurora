@@ -296,7 +296,7 @@ dependencies = [
 
 [[package]]
 name = "aurora"
-version = "0.86.8"
+version = "0.86.9"
 dependencies = [
  "base64 0.22.1",
  "cpal",

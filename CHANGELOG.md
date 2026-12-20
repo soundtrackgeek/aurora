@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.86.9] - 2026-12-20
+
+### Changed
+
+- **Cached library overview totals**: `query_snapshot` in `src-tauri/src/catalog.rs` now reuses the songs, albums, artists and genres totals until the catalog's completed-import revision changes (it also covers artist identity changes), with a 10-minute safety limit for catalog writes that complete no import run. Counting every track (about 1.7 s cold on a 1.1-million-track catalog) and every distinct album artist (about 0.8 s) on each refresh took up to 8 seconds on a busy disk, and the new `catalog.slow_query` log caught that read holding a catalog snapshot while Music Library waited to back up for **Move to Inbox**. Loved and rated counts use their own indexes (6 ms and 107 ms) and are still read live, with Aurora's pending tag overlays applied as before.
+
 ## [0.86.8] - 2026-12-20
 
 ### Fixed

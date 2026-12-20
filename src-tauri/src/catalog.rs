@@ -946,6 +946,110 @@ fn reconcile_all_overlays(
     Ok((loved_delta, rated_delta))
 }
 
+/// Library totals that change only when the catalog's contents do.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct CatalogTotals {
+    songs: i64,
+    albums: i64,
+    artists: i64,
+    genres: i64,
+}
+
+struct CachedCatalogTotals {
+    source_path: String,
+    revision: String,
+    computed: std::time::Instant,
+    totals: CatalogTotals,
+}
+
+/// A safety net for catalog writes that do not complete an import run.
+const CATALOG_TOTALS_MAX_AGE: Duration = Duration::from_secs(10 * 60);
+
+#[cfg(not(test))]
+fn with_catalog_totals_cache<R>(
+    use_cache: impl FnOnce(&mut Option<CachedCatalogTotals>) -> R,
+) -> R {
+    static CACHE: std::sync::Mutex<Option<CachedCatalogTotals>> = std::sync::Mutex::new(None);
+    use_cache(
+        &mut CACHE
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()),
+    )
+}
+
+// Tests share fixture names and revisions, so each test thread keeps its own cache.
+#[cfg(test)]
+fn with_catalog_totals_cache<R>(
+    use_cache: impl FnOnce(&mut Option<CachedCatalogTotals>) -> R,
+) -> R {
+    thread_local! {
+        static CACHE: std::cell::RefCell<Option<CachedCatalogTotals>> =
+            const { std::cell::RefCell::new(None) };
+    }
+    CACHE.with(|cache| use_cache(&mut cache.borrow_mut()))
+}
+
+/// Counting every track and every distinct album artist reads about 1.1 million index
+/// entries and 75,000 albums: seconds on a cold or busy disk, during which the read holds a
+/// catalog snapshot that blocks Music Library's checkpoint. The totals are therefore reused
+/// until the completed-import revision (which also covers artist identity changes) moves on.
+fn cached_catalog_totals(
+    connection: &Connection,
+    source_path: &str,
+    revision: &str,
+) -> Result<CatalogTotals, String> {
+    let cached = with_catalog_totals_cache(|cache| {
+        cache
+            .as_ref()
+            .filter(|cached| {
+                cached.source_path == source_path
+                    && cached.revision == revision
+                    && cached.computed.elapsed() < CATALOG_TOTALS_MAX_AGE
+            })
+            .map(|cached| cached.totals)
+    });
+    if let Some(totals) = cached {
+        return Ok(totals);
+    }
+    // Computed without holding the cache lock, so other snapshots are not blocked meanwhile.
+    let totals = query_catalog_totals(connection)?;
+    with_catalog_totals_cache(|cache| {
+        *cache = Some(CachedCatalogTotals {
+            source_path: source_path.to_owned(),
+            revision: revision.to_owned(),
+            computed: std::time::Instant::now(),
+            totals,
+        });
+    });
+    Ok(totals)
+}
+
+fn query_catalog_totals(connection: &Connection) -> Result<CatalogTotals, String> {
+    let artist_key = crate::artist_identity::reference_sql(connection, "album_artist_display");
+    connection
+        .query_row(
+            &format!(
+                r#"
+            SELECT
+              (SELECT COUNT(*) FROM tracks),
+              (SELECT COUNT(*) FROM albums),
+              (SELECT COUNT(DISTINCT {artist_key}) FROM albums),
+              (SELECT COUNT(DISTINCT COALESCE(NULLIF(TRIM(canonical_genre), ''), 'unknown')) FROM albums)
+            "#
+            ),
+            [],
+            |row| {
+                Ok(CatalogTotals {
+                    songs: row.get(0)?,
+                    albums: row.get(1)?,
+                    artists: row.get(2)?,
+                    genres: row.get(3)?,
+                })
+            },
+        )
+        .map_err(|error| format!("Could not read the library overview: {error}"))
+}
+
 pub(crate) fn query_snapshot(
     connection: &Connection,
     source_path: String,
@@ -960,32 +1064,25 @@ pub(crate) fn query_snapshot(
         .map(|store| reconcile_all_overlays(connection, store))
         .transpose()?
         .unwrap_or_default();
-    let summary_artist_key =
-        crate::artist_identity::reference_sql(connection, "album_artist_display");
-    let mut summary = connection
+    let totals = cached_catalog_totals(connection, &source_path, &catalog_revision)?;
+    // Loved and rated change with every rating edit and use their own indexes, so they
+    // are always read live.
+    let (loved, rated) = connection
         .query_row(
-            &format!(r#"
-            SELECT
-              (SELECT COUNT(*) FROM tracks),
-              (SELECT COUNT(*) FROM albums),
-              (SELECT COUNT(DISTINCT {summary_artist_key}) FROM albums),
-              (SELECT COUNT(DISTINCT COALESCE(NULLIF(TRIM(canonical_genre), ''), 'unknown')) FROM albums),
-              (SELECT COUNT(*) FROM tracks WHERE love = 'L'),
-              (SELECT COUNT(*) FROM tracks WHERE normalized_rating IS NOT NULL)
-            "#),
+            "SELECT (SELECT COUNT(*) FROM tracks WHERE love = 'L'),
+                    (SELECT COUNT(*) FROM tracks WHERE normalized_rating IS NOT NULL)",
             [],
-            |row| {
-                Ok(LibrarySummary {
-                    songs: row.get(0)?,
-                    albums: row.get(1)?,
-                    artists: row.get(2)?,
-                    genres: row.get(3)?,
-                    loved: row.get(4)?,
-                    rated: row.get(5)?,
-                })
-            },
+            |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .map_err(|error| format!("Could not read the library overview: {error}"))?;
+    let mut summary = LibrarySummary {
+        songs: totals.songs,
+        albums: totals.albums,
+        artists: totals.artists,
+        genres: totals.genres,
+        loved,
+        rated,
+    };
 
     let artist_reference =
         crate::artist_identity::reference_sql(connection, "album_artist_display");
@@ -3895,6 +3992,93 @@ mod tests {
             panic!("missing schema must fail");
         };
         assert!(error.contains("Could not read the album-cover archive index"));
+    }
+
+    #[test]
+    fn snapshot_reuses_catalog_totals_until_the_import_revision_changes() {
+        let connection = Connection::open_in_memory().expect("in-memory database");
+        connection
+            .execute_batch(
+                r#"
+                CREATE TABLE tracks (
+                  id INTEGER PRIMARY KEY, album_id TEXT, title TEXT, album_artist_display TEXT,
+                  display_artist TEXT, album TEXT, release_year INTEGER, normalized_rating INTEGER, rating_raw TEXT,
+                  love TEXT,
+                  time_seconds INTEGER, canonical_genre TEXT, file_path TEXT, filename TEXT,
+                  import_run_id INTEGER NOT NULL, year INTEGER, publisher TEXT
+                );
+                CREATE TABLE albums (
+                  album_artist_display TEXT, canonical_genre TEXT, total_tracks INTEGER NOT NULL
+                );
+                CREATE TABLE import_runs (
+                  id INTEGER PRIMARY KEY, started_at TEXT NOT NULL, completed_at TEXT, status TEXT NOT NULL
+                );
+                CREATE TABLE lastfm_track_popularity (
+                  artist_key TEXT, track_key TEXT, play_count INTEGER,
+                  PRIMARY KEY (artist_key, track_key)
+                );
+                INSERT INTO albums VALUES ('Sigur Rós', 'Post-rock', 1);
+                INSERT INTO import_runs VALUES (52, '2026-08-24T10:00:00Z', '2026-08-24T10:01:00Z', 'completed');
+                INSERT INTO tracks VALUES (7, 'album-7', 'Sæglópur', 'Sigur Rós', NULL, 'Takk...', 2005, 100, '5', 'L', 473, 'Post-rock', 'H:\Music\Sigur Rós', '01 Sæglópur.mp3', 52, 2005, NULL);
+                "#,
+            )
+            .expect("fixture schema");
+        let summary = || {
+            query_snapshot(&connection, "totals.sqlite3".to_owned(), None)
+                .expect("snapshot")
+                .summary
+        };
+        let first = summary();
+        assert_eq!(
+            (first.songs, first.albums, first.artists, first.genres),
+            (1, 1, 1, 1)
+        );
+        assert_eq!((first.loved, first.rated), (1, 1));
+
+        // Written without completing an import run: cached totals stay, ratings are live.
+        connection
+            .execute_batch(
+                r#"
+                INSERT INTO albums VALUES ('Múm', 'Electronic', 1);
+                INSERT INTO tracks VALUES (8, 'album-8', 'Green Grass', 'Múm', NULL, 'Finally We Are No One', 2002, 80, '4', 'L', 300, 'Electronic', 'H:\Music\Múm', '01 Green Grass.mp3', 52, 2002, NULL);
+                "#,
+            )
+            .expect("unrevisioned write");
+        let cached = summary();
+        assert_eq!(
+            (cached.songs, cached.albums, cached.artists, cached.genres),
+            (1, 1, 1, 1)
+        );
+        assert_eq!((cached.loved, cached.rated), (2, 2));
+
+        // A completed import moves the revision and refreshes the totals.
+        connection
+            .execute(
+                "INSERT INTO import_runs VALUES (53, '2026-08-25T10:00:00Z', '2026-08-25T10:01:00Z', 'completed')",
+                [],
+            )
+            .expect("complete an import");
+        let refreshed = summary();
+        assert_eq!(
+            (
+                refreshed.songs,
+                refreshed.albums,
+                refreshed.artists,
+                refreshed.genres
+            ),
+            (2, 2, 2, 2)
+        );
+
+        // Totals older than the safety limit are recomputed even without a new revision.
+        connection
+            .execute_batch("INSERT INTO albums VALUES ('Amiina', 'Post-rock', 0);")
+            .expect("unrevisioned album");
+        assert_eq!(summary().albums, 2);
+        with_catalog_totals_cache(|cache| {
+            let cached = cache.as_mut().expect("cached totals");
+            cached.computed -= CATALOG_TOTALS_MAX_AGE + Duration::from_secs(1);
+        });
+        assert_eq!(summary().albums, 3);
     }
 
     #[test]
