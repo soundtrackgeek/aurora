@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.86.10] - 2026-12-20
+
+### Fixed
+
+- **Chart badges no longer scan every track**: `query_catalog_kind_rankings` in `src-tauri/src/charts.rs` looked tracks up with `WHERE CAST(id AS TEXT) IN (...)`, which hides the integer primary key and made SQLite walk all 1.1 million tracks for each batch of chart badges. The `catalog.slow_query` log recorded these reads holding a catalog snapshot for up to 305 seconds during a **Move to Inbox**, longer than any other Aurora query. Track ids (already checked to be digits) are now bound as integers to `WHERE id IN (...)`, so each one is a rowid lookup. A test checks that the query plan has no `SCAN`.
+
 ## [0.86.9] - 2026-12-20
 
 ### Changed

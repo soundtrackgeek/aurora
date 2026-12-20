@@ -1130,29 +1130,42 @@ fn validate_catalog_rank_request(request: &CatalogChartRankRequest) -> Result<()
     Ok(())
 }
 
-fn query_catalog_kind_rankings(
-    connection: &Connection,
-    ids: &[String],
-    kind: ChartKind,
-) -> Result<HashMap<String, Vec<CatalogChartRank>>, String> {
-    if ids.is_empty() {
-        return Ok(HashMap::new());
-    }
-    let placeholders = std::iter::repeat_n("?", ids.len())
-        .collect::<Vec<_>>()
-        .join(", ");
-    let sql = match kind {
+fn catalog_rankings_sql(kind: ChartKind, placeholders: &str) -> String {
+    match kind {
         ChartKind::Singles => format!(
             "SELECT CAST(id AS TEXT), billboard_single_rank, official_uk_rank, \
                     vg_lista_rank, ti_i_skuddet_rank, norsktoppen_rank \
-             FROM tracks WHERE CAST(id AS TEXT) IN ({placeholders})"
+             FROM tracks WHERE id IN ({placeholders})"
         ),
         ChartKind::Albums => format!(
             "SELECT id, billboard_rank, official_uk_rank, vg_lista_rank \
              FROM albums WHERE id IN ({placeholders})"
         ),
+    }
+}
+
+fn query_catalog_kind_rankings(
+    connection: &Connection,
+    ids: &[String],
+    kind: ChartKind,
+) -> Result<HashMap<String, Vec<CatalogChartRank>>, String> {
+    // Track ids are integer rowids. Binding them as integers lets SQLite seek
+    // each row; comparing CAST(id AS TEXT) would scan every track instead.
+    let parameters = match kind {
+        ChartKind::Singles => ids
+            .iter()
+            .filter_map(|id| id.parse::<i64>().ok())
+            .map(Value::Integer)
+            .collect::<Vec<_>>(),
+        ChartKind::Albums => ids.iter().cloned().map(Value::Text).collect::<Vec<_>>(),
     };
-    let parameters = ids.iter().cloned().map(Value::Text).collect::<Vec<_>>();
+    if parameters.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let placeholders = std::iter::repeat_n("?", parameters.len())
+        .collect::<Vec<_>>()
+        .join(", ");
+    let sql = catalog_rankings_sql(kind, &placeholders);
     let mut statement = connection
         .prepare(&sql)
         .map_err(|error| format!("Could not prepare catalog chart rankings: {error}"))?;
@@ -1828,6 +1841,31 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec![("US", 14), ("UK", 4), ("NO", 1)]
         );
+
+        let plan = connection
+            .prepare(&format!(
+                "EXPLAIN QUERY PLAN {}",
+                catalog_rankings_sql(ChartKind::Singles, "?, ?")
+            ))
+            .expect("track ranking plan")
+            .query_map([7_i64, 8], |row| row.get::<_, String>(3))
+            .expect("track ranking plan rows")
+            .collect::<Result<Vec<_>, _>>()
+            .expect("track ranking plan details");
+        assert!(
+            plan.iter().all(|detail| !detail.starts_with("SCAN")),
+            "track rankings must seek by rowid, got {plan:?}"
+        );
+
+        let oversized = query_catalog_rankings(
+            &connection,
+            CatalogChartRankRequest {
+                track_ids: vec!["99999999999999999999".to_owned()],
+                album_ids: Vec::new(),
+            },
+        )
+        .expect("ids beyond the rowid range match nothing");
+        assert!(oversized.tracks.is_empty());
     }
 
     fn score_request(year_basis: ChartYearBasis) -> ChartPageRequest {
