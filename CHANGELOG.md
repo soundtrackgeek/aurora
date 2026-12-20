@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.86.8] - 2026-12-20
+
+### Fixed
+
+- **macOS CI failure in `catalog_trace` tests**: `profiles_statements_on_catalog_connections_only` installed the profiler with a Windows-style catalog path. On macOS, backslashes are not path separators, so the path had no `music-library.sqlite3` file name and no catalog connection was profiled. The test now uses a native temporary path. Real catalog paths come from the platform and were not affected.
+
 ## [0.86.7] - 2026-12-20
 
 ### Added

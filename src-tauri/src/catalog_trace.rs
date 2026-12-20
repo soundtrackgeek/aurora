@@ -154,9 +154,8 @@ mod tests {
 
     #[test]
     fn profiles_statements_on_catalog_connections_only() {
-        install(Path::new(
-            r"C:\Users\someone\AppData\Roaming\x\music-library.sqlite3",
-        ));
+        // A native path on every platform: a Windows-style string has no file name on macOS.
+        install(&std::env::temp_dir().join("music-library.sqlite3"));
         let directory = tempfile::tempdir().unwrap();
 
         let catalog = Connection::open(directory.path().join("Music-Library.sqlite3")).unwrap();
