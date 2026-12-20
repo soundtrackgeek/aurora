@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.86.6] - 2026-12-20
+
+### Fixed
+
+- **Slow quoted exact album/track searches (e.g. `album:"animal"`)**: `push_album_search_predicates` and `push_track_search_predicates` in `src-tauri/src/catalog.rs` now prefilter exact quoted text searches through `track_search_fts` and `temp.aurora_live_genre_fts` (via `live_genres::fts_matches_where`) and evaluate `search_fold_eq` directly against the FTS5 content columns instead of performing a full-table scan over all 1.13M rows in `tracks`. Folded tokens are expanded back to the non-decomposing Latin characters that SQLite FTS5's `unicode61` tokenizer does not fold (`æ`, `œ`, `ß`, `þ`, `ø`, `ð`, `đ`, `ł`, `ı`), keeping accent-free exact matching intact (e.g. `album:"agaetis byrjun"`, `album:"drommesang"`, `album:"strasse"`, `title:"saeglopur"`), while punctuation-only values safely fall back to the direct predicate.
+
 ## [0.86.5] - 2026-12-12
 
 ### Changed

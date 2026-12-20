@@ -299,6 +299,12 @@ pub(crate) fn fts_matches(column: &str) -> String {
     )
 }
 
+pub(crate) fn fts_matches_where(column: &str, filter: &str) -> String {
+    format!(
+        "SELECT {column} FROM track_search_fts WHERE track_search_fts MATCH ? AND CAST(track_id AS INTEGER) NOT IN (SELECT track_id FROM temp.aurora_live_track_genres) AND ({filter}) UNION ALL SELECT {column} FROM temp.aurora_live_genre_fts WHERE aurora_live_genre_fts MATCH ? AND ({filter})"
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

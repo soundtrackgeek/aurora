@@ -4360,7 +4360,11 @@ mod tests {
                      ('b2', 'Untitled', 'Daft Punk', 'House', 1997, 1, 0, 0.0, 0, 300, NULL, NULL, 1997, NULL);
                    INSERT INTO tracks VALUES
                      (20, 1, 'b1', 'Revolution 909', 'Daft Punk', 'Daft Punk', 'Homework', 'House', NULL, NULL, '', NULL, 1997, 300, 'H:\Music\Daft Punk - Homework (1997)', '01 - Daft Punk - Revolution 909.mp3', NULL, 1, 1997),
-                     (21, 1, 'b2', NULL, 'Daft Punk', 'Daft Punk', 'Untitled', 'House', NULL, NULL, '', NULL, 1997, 300, 'H:\Music\Untitled', 'x.mp3', NULL, 1, 1997);"#,
+                     (21, 1, 'b2', NULL, 'Daft Punk', 'Daft Punk', 'Untitled', 'House', NULL, NULL, '', NULL, 1997, 300, 'H:\Music\Untitled', 'x.mp3', NULL, 1, 1997);
+                   DELETE FROM track_search_fts;
+                   INSERT INTO track_search_fts
+                   SELECT id, album_id, title, display_artist, album, album_artist_display,
+                          canonical_genre, publisher, file_path, filename FROM tracks;"#,
             )
             .unwrap();
         let album_ids = |search: &str| {
@@ -4643,6 +4647,14 @@ mod tests {
                 std::fs::write(music.join(&filename), []).unwrap();
             }
         }
+        connection
+            .execute_batch(
+                "DELETE FROM track_search_fts;
+                 INSERT INTO track_search_fts
+                 SELECT id, album_id, title, display_artist, album, album_artist_display,
+                        canonical_genre, publisher, file_path, filename FROM tracks;",
+            )
+            .unwrap();
         connection
             .execute_batch("DETACH DATABASE aurora_state")
             .unwrap();

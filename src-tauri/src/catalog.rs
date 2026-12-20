@@ -2316,6 +2316,158 @@ pub(crate) const SCORE_GENRE_GROUP: [&str; 13] = [
     "anime",
 ];
 
+const MAX_EXACT_FTS_VARIANTS_PER_TOKEN: usize = 128;
+const MAX_EXACT_FTS_TOTAL_VARIANTS: usize = 256;
+
+/// Expands a `search_fold`ed token back to the non-decomposing Latin characters
+/// that SQLite FTS5's `unicode61` tokenizer does not fold (e.g. `ø`, `æ`, `ł`).
+/// Returns `None` if expansion would exceed `limit`.
+fn exact_fts_token_variants(token: &str, limit: usize) -> Option<Vec<String>> {
+    fn expand(rest: &str, current: &mut String, out: &mut Vec<String>, limit: usize) -> bool {
+        let Some(ch) = rest.chars().next() else {
+            if out.len() >= limit {
+                return false;
+            }
+            out.push(current.clone());
+            return true;
+        };
+        let saved = current.len();
+        let singles: &[char] = match ch {
+            'o' => &['o', 'ø'],
+            'd' => &['d', 'ð', 'đ'],
+            'l' => &['l', 'ł'],
+            'i' => &['i', 'ı'],
+            _ => &[],
+        };
+        if singles.is_empty() {
+            current.push(ch);
+            if !expand(&rest[ch.len_utf8()..], current, out, limit) {
+                current.truncate(saved);
+                return false;
+            }
+            current.truncate(saved);
+        } else {
+            for &candidate in singles {
+                current.push(candidate);
+                if !expand(&rest[ch.len_utf8()..], current, out, limit) {
+                    current.truncate(saved);
+                    return false;
+                }
+                current.truncate(saved);
+            }
+        }
+        let digraph = if rest.starts_with("ae") {
+            Some('æ')
+        } else if rest.starts_with("oe") {
+            Some('œ')
+        } else if rest.starts_with("ss") {
+            Some('ß')
+        } else if rest.starts_with("th") {
+            Some('þ')
+        } else {
+            None
+        };
+        if let Some(folded_char) = digraph {
+            current.push(folded_char);
+            if !expand(&rest[2..], current, out, limit) {
+                current.truncate(saved);
+                return false;
+            }
+            current.truncate(saved);
+        }
+        true
+    }
+
+    let mut current = String::with_capacity(token.len());
+    let mut out = Vec::new();
+    expand(token, &mut current, &mut out, limit).then_some(out)
+}
+
+fn build_exact_fts_query(value: &str, field: CatalogSearchField) -> Option<String> {
+    let scope = match field {
+        CatalogSearchField::Any => format!("{{{}}}", EXACT_TEXT_COLUMNS.join(" ")),
+        other => other.fts_column()?.to_owned(),
+    };
+    let folded = search_fold(value);
+    let mut seen = std::collections::HashSet::new();
+    let mut candidates = Vec::new();
+    for token in folded
+        .split(|character: char| !character.is_alphanumeric())
+        .filter(|token| !token.is_empty() && token.chars().count() <= 64)
+    {
+        if !seen.insert(token) {
+            continue;
+        }
+        if let Some(variants) = exact_fts_token_variants(token, MAX_EXACT_FTS_VARIANTS_PER_TOKEN) {
+            candidates.push((variants.len(), token.len(), variants));
+        }
+    }
+    if candidates.is_empty() {
+        return None;
+    }
+    // Prefer tokens with fewer variants first, then longer (more selective) tokens.
+    candidates.sort_by_key(|(count, len, _)| (*count, std::cmp::Reverse(*len)));
+    let mut total_variants = 0;
+    let mut clauses = Vec::new();
+    for (count, _, variants) in candidates {
+        if !clauses.is_empty() && total_variants + count > MAX_EXACT_FTS_TOTAL_VARIANTS {
+            break;
+        }
+        total_variants += count;
+        let terms = variants
+            .into_iter()
+            .map(|variant| format!("\"{variant}\""))
+            .collect::<Vec<_>>()
+            .join(" OR ");
+        clauses.push(format!("{scope} : ({terms})"));
+    }
+    Some(clauses.join(" AND "))
+}
+
+/// Builds an FTS5-backed exact text subquery against `track_search_fts` and
+/// `temp.aurora_live_genre_fts`, avoiding full-table scans of `tracks`.
+/// Returns `None` when the value has no indexable tokens (caller falls back to
+/// `exact_text_predicate`).
+fn push_exact_fts_predicate(
+    field: CatalogSearchField,
+    value: &str,
+    id_column: &str,
+    require_album_id: bool,
+    params: &mut Vec<Value>,
+) -> Option<String> {
+    let match_query = build_exact_fts_query(value, field)?;
+    let folded = search_fold(value);
+    let (exact_expr, folded_repeats) = if field == CatalogSearchField::Any {
+        let expr = format!(
+            "({})",
+            EXACT_TEXT_COLUMNS
+                .iter()
+                .map(|column| format!("search_fold_eq(TRIM(COALESCE({column}, '')), ?)"))
+                .collect::<Vec<_>>()
+                .join(" OR ")
+        );
+        (expr, EXACT_TEXT_COLUMNS.len())
+    } else {
+        let column = field.fts_column()?;
+        (
+            format!("search_fold_eq(TRIM(COALESCE({column}, '')), ?)"),
+            1,
+        )
+    };
+    let filter = if require_album_id {
+        format!("album_id IS NOT NULL AND {exact_expr}")
+    } else {
+        exact_expr
+    };
+    for _ in 0..2 {
+        params.push(Value::Text(match_query.clone()));
+        for _ in 0..folded_repeats {
+            params.push(Value::Text(folded.clone()));
+        }
+    }
+    Some(crate::live_genres::fts_matches_where(id_column, &filter))
+}
+
 fn exact_text_predicate(
     alias: &str,
     field: CatalogSearchField,
@@ -2763,12 +2915,21 @@ pub(crate) fn push_track_search_predicates(
             params.push(Value::Text(match_query.clone()));
             params.push(Value::Text(match_query));
         }
-        alternatives.extend(
-            group
-                .alternatives
-                .iter()
-                .filter_map(|alternative| non_prefix_predicate("t", alternative, params)),
-        );
+        for alternative in &group.alternatives {
+            if let CatalogSearchMatch::Exact(value) = &alternative.matcher
+                && let Some(subquery) = push_exact_fts_predicate(
+                    alternative.field,
+                    value,
+                    "CAST(track_id AS INTEGER)",
+                    false,
+                    params,
+                )
+            {
+                alternatives.push(format!("t.id IN ({subquery})"));
+            } else if let Some(predicate) = non_prefix_predicate("t", alternative, params) {
+                alternatives.push(predicate);
+            }
+        }
         alternatives.extend(group.alternatives.iter().filter_map(|alternative| {
             match &alternative.matcher {
                 CatalogSearchMatch::LovedTracksRange { from, to } => {
@@ -2832,12 +2993,19 @@ pub(crate) fn push_album_search_predicates(
             params.push(Value::Text(match_query.clone()));
             params.push(Value::Text(match_query));
         }
-        let track_predicates = group
-            .alternatives
-            .iter()
-            .filter(|alternative| {
-                !matches!(alternative.matcher, CatalogSearchMatch::ScoreGenreGroup)
-            })
+        let mut remaining_alternatives = Vec::new();
+        for alternative in &group.alternatives {
+            if let CatalogSearchMatch::Exact(value) = &alternative.matcher
+                && let Some(subquery) =
+                    push_exact_fts_predicate(alternative.field, value, "album_id", true, params)
+            {
+                alternatives.push(format!("a.id IN ({subquery})"));
+            } else if !matches!(alternative.matcher, CatalogSearchMatch::ScoreGenreGroup) {
+                remaining_alternatives.push(alternative);
+            }
+        }
+        let track_predicates = remaining_alternatives
+            .into_iter()
             .filter_map(|alternative| non_prefix_predicate("search_track", alternative, params))
             .collect::<Vec<_>>();
         if !track_predicates.is_empty() {
@@ -5020,5 +5188,120 @@ mod tests {
         assert_eq!(run_tracks(&db, "director:scott"), vec![2]);
         assert_eq!(run_tracks(&db, "NOT book:yes"), vec![1, 2, 3, 5]);
         assert!(parse_catalog_search("book:maybe").is_err());
+    }
+
+    #[test]
+    fn exact_fts_variant_expansion_and_query_plan() {
+        let animal = exact_fts_token_variants("animal", MAX_EXACT_FTS_VARIANTS_PER_TOKEN).unwrap();
+        assert_eq!(animal, vec!["animal", "animał", "anımal", "anımał"]);
+
+        let oe = exact_fts_token_variants("oe", MAX_EXACT_FTS_VARIANTS_PER_TOKEN).unwrap();
+        assert!(oe.contains(&"oe".to_owned()));
+        assert!(oe.contains(&"øe".to_owned()));
+        assert!(oe.contains(&"œ".to_owned()));
+
+        let sss = exact_fts_token_variants("sss", MAX_EXACT_FTS_VARIANTS_PER_TOKEN).unwrap();
+        assert!(sss.contains(&"sss".to_owned()));
+        assert!(sss.contains(&"sß".to_owned()));
+        assert!(sss.contains(&"ßs".to_owned()));
+
+        assert!(exact_fts_token_variants("ddddddd", MAX_EXACT_FTS_VARIANTS_PER_TOKEN).is_none());
+        assert!(build_exact_fts_query("...", CatalogSearchField::Album).is_none());
+        assert_eq!(
+            build_exact_fts_query("the the", CatalogSearchField::Album).unwrap(),
+            "album : (\"the\" OR \"þe\")"
+        );
+        assert!(
+            build_exact_fts_query("animal", CatalogSearchField::Any)
+                .unwrap()
+                .starts_with("{display_artist album_artist_display album canonical_genre publisher title} : (")
+        );
+
+        let db = Connection::open_in_memory().expect("in-memory sqlite");
+        register_catalog_functions(&db).expect("register functions");
+        crate::live_genres::create_empty_overlay(&db).expect("empty live genre overlay");
+        db.execute_batch(
+            "CREATE TABLE albums (id TEXT PRIMARY KEY, album TEXT);
+             CREATE TABLE tracks (
+               id INTEGER PRIMARY KEY, album_id TEXT, title TEXT, display_artist TEXT,
+               album TEXT, album_artist_display TEXT, canonical_genre TEXT, publisher TEXT
+             );
+             CREATE VIRTUAL TABLE track_search_fts USING fts5(
+               track_id UNINDEXED, album_id UNINDEXED, title, display_artist, album,
+               album_artist_display, canonical_genre, publisher, file_path, filename,
+               tokenize = 'unicode61 remove_diacritics 2'
+             );
+             INSERT INTO albums VALUES
+               ('a1', 'Animal'),
+               ('a2', 'Animal Instinct'),
+               ('a3', 'Ágætis byrjun'),
+               ('a4', 'Drømmesang'),
+               ('a5', 'Straße'),
+               ('a6', '...');
+             INSERT INTO tracks VALUES
+               (1, 'a1', 'One', 'Artist', 'Animal', 'Artist', 'Rock', 'Label'),
+               (2, 'a2', 'Two', 'Artist', 'Animal Instinct', 'Artist', 'Rock', 'Label'),
+               (3, 'a3', 'Sæglópur', 'Sigur Rós', 'Ágætis byrjun', 'Sigur Rós', 'Post-Rock', 'EMI'),
+               (4, 'a4', 'Intro', 'Nord', 'Drømmesang', 'Nord', 'Folk', 'Label'),
+               (5, 'a5', 'Weg', 'De', 'Straße', 'De', 'Pop', 'Label'),
+               (6, 'a6', 'Dots', 'Art', '...', 'Art', 'Noise', 'Label'),
+               (7, NULL, 'Animal', 'Orphan', 'Animal', 'Orphan', 'Rock', 'Label');
+             INSERT INTO track_search_fts
+               SELECT id, album_id, title, display_artist, album, album_artist_display,
+                      canonical_genre, publisher, '', ''
+               FROM tracks;",
+        )
+        .expect("fts schema");
+
+        let query_albums = |query: &str| {
+            let search = parse_catalog_search(query).unwrap();
+            let mut sql = String::from("SELECT a.id FROM albums AS a WHERE 1 = 1");
+            let mut params = Vec::new();
+            push_album_search_predicates(&mut sql, &mut params, &search);
+            sql.push_str(" ORDER BY a.id");
+            let mut stmt = db.prepare(&sql).unwrap();
+            stmt.query_map(params_from_iter(params.iter()), |row| {
+                row.get::<_, String>(0)
+            })
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap()
+        };
+
+        assert_eq!(query_albums("album:\"animal\""), vec!["a1"]);
+        assert_eq!(query_albums("album:\"agaetis byrjun\""), vec!["a3"]);
+        assert_eq!(query_albums("album:\"drommesang\""), vec!["a4"]);
+        assert_eq!(query_albums("album:\"strasse\""), vec!["a5"]);
+        assert_eq!(query_albums("album:\"...\""), vec!["a6"]);
+        assert_eq!(query_albums("\"animal\""), vec!["a1"]);
+        assert_eq!(query_albums("title:\"saeglopur\""), vec!["a3"]);
+        assert_eq!(
+            query_albums("album:\"animal\" OR album:\"strasse\""),
+            vec!["a1", "a5"]
+        );
+
+        let search = parse_catalog_search("album:\"animal\"").unwrap();
+        let mut sql = String::from("SELECT a.id FROM albums AS a WHERE 1 = 1");
+        let mut params = Vec::new();
+        push_album_search_predicates(&mut sql, &mut params, &search);
+        let plan = db
+            .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
+            .unwrap()
+            .query_map(params_from_iter(params.iter()), |row| {
+                row.get::<_, String>(3)
+            })
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap();
+        assert!(
+            plan.iter()
+                .any(|detail| detail.contains("track_search_fts")),
+            "expected FTS5 plan, got {plan:?}"
+        );
+        assert!(
+            plan.iter()
+                .all(|detail| !detail.contains("SCAN search_track")),
+            "must not scan tracks table, got {plan:?}"
+        );
     }
 }
