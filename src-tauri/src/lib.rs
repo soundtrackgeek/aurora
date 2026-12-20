@@ -71,6 +71,7 @@ mod sonic_journey;
 #[cfg(test)]
 mod sonic_performance;
 mod sonic_worlds;
+mod sound_catalog;
 mod sound_descriptors;
 mod sound_map;
 mod sound_tools;

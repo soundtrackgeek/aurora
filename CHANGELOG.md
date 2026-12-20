@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.86.11] - 2026-12-20
+
+### Changed
+
+- **Sound descriptor album rollups read the catalog incrementally**: the background `aurora-sound-descriptors` pass rebuilt its album rollups by reading every catalog track's file path and album (`SELECT file_path, filename, album_id FROM tracks`) whenever anything changed, including every minute while Music Library was still analyzing audio. The `catalog.slow_query` log caught that read holding a catalog snapshot for 50 seconds. The new `src-tauri/src/sound_catalog.rs` keeps the catalog's path-to-album map in memory and reads the catalog only when its structural import revision changes, and then only what changed: rows above the highest id seen (`tracks.id` is `AUTOINCREMENT`) and, when the row count shows removals, the narrow `idx_tracks_album_id` index instead of the wide track rows. A full rebuild happens at startup and once a day, which also catches renamed files. Every catalog read is a statement of at most 20,000 rows, so none holds a snapshot long enough to block Music Library's backup checkpoint, and a pass paused for foreground work resumes where it stopped. On the real 1.13-million-track catalog, a rollup for new descriptors alone now takes 1.75 s with no catalog read, a new revision 1.9 s, and a full rebuild 2.4 s. The 74,241 album rollups are identical to before.
+
 ## [0.86.10] - 2026-12-20
 
 ### Fixed

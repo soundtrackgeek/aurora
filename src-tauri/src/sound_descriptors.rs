@@ -12,12 +12,14 @@
 //! The cache follows `clap_audio` by rowid, because Music Library saves with
 //! `INSERT OR REPLACE`, so new and re-embedded tracks always get a new rowid.
 //! Album rows are rebuilt when the catalog, the analysis bindings or the track
-//! rows change. Searches attach the cache read-only; Music Library's files are
+//! rows change; the catalog's files and albums come from `sound_catalog`,
+//! which reads only the catalog rows an import added or removed. Searches attach the cache read-only; Music Library's files are
 //! only ever read.
 //!
 //! The cache also keeps what `vibe:` needs (see `vibe`): each album's mean
 //! embedding (`sound_album_vectors`) and the text embeddings of descriptions
 //! already searched for (`sound_queries`), which Aurora NG reads too.
+use crate::sound_catalog::{self, CatalogPaths};
 use music_sonic_core::PROFILE;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use serde::Deserialize;
@@ -376,7 +378,7 @@ pub(crate) fn save_query(cache: &Path, text: &str, embedding: &[f32]) -> Result<
     .map_err(|error| error.to_string())
 }
 
-fn open_read_only(path: &Path) -> Result<Connection, String> {
+pub(crate) fn open_read_only(path: &Path) -> Result<Connection, String> {
     let c = Connection::open_with_flags(
         path,
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
@@ -522,7 +524,13 @@ pub(crate) fn refresh_cancellable(
     if rollups_current && !vectors_due {
         return Ok(report);
     }
-    let Some(albums) = album_tracks(catalog, &analysis, &c, &should_pause)? else {
+    // The catalog is read only when its structural revision changed, and then
+    // only the rows that changed (see `sound_catalog`).
+    let Some(albums) = sound_catalog::with_current(catalog, revision, &should_pause, |paths| {
+        album_tracks(paths, &analysis, &c, &should_pause)
+    })?
+    .transpose()?
+    .flatten() else {
         return Ok(report);
     };
     if !rollups_current {
@@ -592,6 +600,12 @@ fn unix_seconds() -> i64 {
 fn hash_key(hash: &str) -> u64 {
     use std::hash::BuildHasher;
     std::hash::BuildHasherDefault::<std::hash::DefaultHasher>::default().hash_one(hash)
+}
+
+/// The in-memory key of a file, as Music Library's analysis and the catalog
+/// both name it: its directory and its file name.
+pub(crate) fn path_key(directory: &str, filename: &str) -> [u8; 16] {
+    key_128(&[directory.as_bytes(), filename.as_bytes()])
 }
 
 /// 128-bit digest for exact in-memory joins without holding millions of strings.
@@ -694,11 +708,13 @@ struct AlbumRollup {
 /// when at least `album_share` of its described tracks do; its top descriptor
 /// is the one the most tracks carry (the earlier label on a tie).
 ///
-/// Each database is scanned sequentially and joined in memory rather than via a
-/// cross-database SQLite nested-loop join, which otherwise triggers over a
-/// million random table-page fetches against the multi-gigabyte catalog.
+/// Aurora's cache and Music Library's analysis are scanned sequentially and
+/// joined in memory with the catalog's path-to-album map from `sound_catalog`,
+/// rather than via a cross-database SQLite nested-loop join, which otherwise
+/// triggers over a million random table-page fetches against the
+/// multi-gigabyte catalog. New descriptors alone never read the catalog.
 fn album_tracks(
-    catalog: &Path,
+    paths: &CatalogPaths,
     analysis: &Connection,
     cache: &Connection,
     should_pause: &impl Fn() -> bool,
@@ -760,11 +776,7 @@ fn album_tracks(
                 .get_ref(1)
                 .and_then(|value| value.as_str().map_err(Into::into))
                 .map_err(|error| error.to_string())?;
-            described_tracks.push((
-                key_128(&[directory.as_bytes(), filename.as_bytes()]),
-                hash_key(hash),
-                mask,
-            ));
+            described_tracks.push((path_key(directory, filename), hash_key(hash), mask));
         }
     }
     drop(audio_masks);
@@ -773,67 +785,42 @@ fn album_tracks(
     }
     described_tracks.sort_unstable_by_key(|entry| entry.0);
 
-    let c = open_read_only(catalog)?;
     let labels = model().labels.len();
-    let mut index: HashMap<String, u32> = HashMap::new();
     let mut ids = Vec::new();
     let mut counts: Vec<(u32, Vec<u32>)> = Vec::new();
     let mut audio = Vec::new();
-    {
-        let mut statement = c
-            .prepare(
-                "SELECT file_path, filename, album_id FROM tracks
-                 WHERE album_id IS NOT NULL AND file_path IS NOT NULL AND filename IS NOT NULL",
-            )
-            .map_err(|error| error.to_string())?;
-        let mut rows = statement.query([]).map_err(|error| error.to_string())?;
-        let mut seen: usize = 0;
-        while let Some(row) = rows.next().map_err(|error| error.to_string())? {
-            seen += 1;
-            if seen.is_multiple_of(8192) && should_pause() {
-                return Ok(None);
-            }
-            let directory = row
-                .get_ref(0)
-                .and_then(|value| value.as_str().map_err(Into::into))
-                .map_err(|error| error.to_string())?;
-            let filename = row
-                .get_ref(1)
-                .and_then(|value| value.as_str().map_err(Into::into))
-                .map_err(|error| error.to_string())?;
-            let path = key_128(&[directory.as_bytes(), filename.as_bytes()]);
-            let start = described_tracks.partition_point(|entry| entry.0 < path);
-            if described_tracks
-                .get(start)
-                .is_none_or(|entry| entry.0 != path)
-            {
-                continue;
-            }
-            let album = row
-                .get_ref(2)
-                .and_then(|value| value.as_str().map_err(Into::into))
-                .map_err(|error| error.to_string())?;
-            let position = match index.get(album) {
-                Some(&position) => position,
-                None => {
-                    let position = ids.len() as u32;
-                    let owned = album.to_owned();
-                    ids.push(owned.clone());
-                    index.insert(owned, position);
-                    counts.push((0, vec![0; labels]));
-                    position
-                }
-            };
-            let entry = &mut counts[position as usize];
-            for &(_, audio_hash_key, mask) in described_tracks[start..]
-                .iter()
-                .take_while(|item| item.0 == path)
-            {
-                audio.push((audio_hash_key, position));
-                entry.0 += 1;
-                for (label, count) in entry.1.iter_mut().enumerate() {
-                    *count += (mask >> label) & 1;
-                }
+    // Each catalog album's position in `ids`, once it has a described track.
+    let mut positions = vec![u32::MAX; paths.albums().len()];
+    for (seen, entry) in paths.entries().iter().enumerate() {
+        if seen.is_multiple_of(65_536) && should_pause() {
+            return Ok(None);
+        }
+        if entry.album == sound_catalog::NO_ALBUM {
+            continue;
+        }
+        let start = described_tracks.partition_point(|item| item.0 < entry.path);
+        if described_tracks
+            .get(start)
+            .is_none_or(|item| item.0 != entry.path)
+        {
+            continue;
+        }
+        let album = entry.album as usize;
+        if positions[album] == u32::MAX {
+            positions[album] = ids.len() as u32;
+            ids.push(paths.albums()[album].clone());
+            counts.push((0, vec![0; labels]));
+        }
+        let position = positions[album];
+        let counted = &mut counts[position as usize];
+        for &(_, audio_hash_key, mask) in described_tracks[start..]
+            .iter()
+            .take_while(|item| item.0 == entry.path)
+        {
+            audio.push((audio_hash_key, position));
+            counted.0 += 1;
+            for (label, count) in counted.1.iter_mut().enumerate() {
+                *count += (mask >> label) & 1;
             }
         }
     }
@@ -1174,6 +1161,40 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn new_descriptors_roll_up_without_reading_the_catalog_again() {
+        let (dir, catalog, cache) = fixture();
+        refresh(&cache, &catalog, "r1").unwrap();
+        // Hide the catalog's tracks: only the in-memory map can answer now.
+        let c = Connection::open(&catalog).unwrap();
+        c.execute_batch("ALTER TABLE tracks RENAME TO hidden_tracks;")
+            .unwrap();
+        let clap = Connection::open(dir.path().join(CLAP_FILE)).unwrap();
+        clap.execute(
+            "INSERT OR REPLACE INTO clap_audio VALUES('hash6', ?1, ?2, '[]', NULL, 'later')",
+            params![model().clap_model, to_f16_bytes(&embedding_for(5))],
+        )
+        .unwrap();
+        let report = refresh(&cache, &catalog, "r1").unwrap();
+        assert_eq!((report.tracks, report.albums), (1, Some(2)));
+        assert_eq!(albums(&cache)[1].2 & (1 << 1), 0, "B lost its choir track");
+
+        // An import that removes album A changes the revision; A drops out.
+        c.execute_batch(
+            "ALTER TABLE hidden_tracks RENAME TO tracks; DELETE FROM tracks WHERE album_id = 'A';",
+        )
+        .unwrap();
+        refresh(&cache, &catalog, "r2").unwrap();
+        assert_eq!(
+            albums(&cache)
+                .into_iter()
+                .map(|(album, ..)| album)
+                .collect::<Vec<_>>(),
+            vec!["B"]
+        );
+        crate::sound_catalog::forget();
+    }
+
+    #[test]
     fn album_vectors_average_their_tracks() {
         let (_dir, catalog, cache) = fixture();
         refresh(&cache, &catalog, "r1").unwrap();
@@ -1358,6 +1379,32 @@ pub(crate) mod tests {
         println!(
             "idle pass: {:?} in {:?}",
             refresh(&cache, &catalog, "proof").unwrap(),
+            started.elapsed()
+        );
+        let forget_rollups = || {
+            Connection::open(&cache)
+                .unwrap()
+                .execute("DELETE FROM sound_meta WHERE key = 'albums_signature'", [])
+                .unwrap();
+        };
+        // New descriptors alone: the albums are rebuilt from the in-memory map.
+        forget_rollups();
+        let started = std::time::Instant::now();
+        let report = refresh(&cache, &catalog, "proof").unwrap();
+        println!(
+            "descriptor-only pass: {report:?} in {:?}",
+            started.elapsed()
+        );
+        // A new structural revision reads only what changed in the catalog.
+        let started = std::time::Instant::now();
+        let report = refresh(&cache, &catalog, "proof-2").unwrap();
+        println!("new-revision pass: {report:?} in {:?}", started.elapsed());
+        crate::sound_catalog::forget();
+        forget_rollups();
+        let started = std::time::Instant::now();
+        let report = refresh(&cache, &catalog, "proof-2").unwrap();
+        println!(
+            "full catalog rebuild: {report:?} in {:?}",
             started.elapsed()
         );
 
