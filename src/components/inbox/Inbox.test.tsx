@@ -387,6 +387,49 @@ describe("Inbox", () => {
     expect(await screen.findByText("2 tracks converted to 320 kbps MP3; 2 source files deleted.")).toBeInTheDocument();
   });
 
+  it("converts selected lossless albums in turn, survives leaving Inbox, and reports failures", async () => {
+    const snapshot = await inboxAdapter.loadInboxSnapshot();
+    const base = snapshot.albums[0];
+    const albums = ["One", "Two", "Three", "Four"].map((album, index) => ({ ...base, id: album, album, path: `C:\\Music\\Inbox\\${album}`, losslessTrackCount: index === 1 ? 0 : 2 }));
+    vi.spyOn(inboxAdapter, "loadInboxSnapshot").mockResolvedValue({ ...snapshot, albums });
+    const finish: Array<(result: inboxAdapter.InboxConvertResult) => void> = [];
+    const convert = vi.spyOn(inboxAdapter, "convertInboxLossless")
+      .mockImplementationOnce(() => new Promise((resolve) => { finish.push(resolve); }))
+      .mockRejectedValueOnce(new Error("Folder is gone."))
+      .mockResolvedValueOnce({ convertedTracks: 1, deletedSources: 1, failures: [{ fileName: "2.flac", message: "Bad data." }] });
+    const view = render(<Inbox onOpenMetadataSettings={vi.fn()} onCatalogChanged={vi.fn()} />);
+    await screen.findByRole("row", { name: "One by Baltimoore" });
+    fireEvent.click(screen.getByRole("row", { name: "Four by Baltimoore" }), { shiftKey: true });
+    fireEvent.click(screen.getByRole("button", { name: /Convert 3 albums to 320 kbps MP3/ }));
+    expect(screen.getByText("Converting album 1 of 3: One")).toBeInTheDocument();
+    expect(convert).toHaveBeenCalledTimes(1);
+
+    view.unmount();
+    await act(async () => { finish[0]({ convertedTracks: 2, deletedSources: 2, failures: [] }); });
+    await waitFor(() => expect(convert.mock.calls.map(([path]) => path)).toEqual([albums[0].path, albums[2].path, albums[3].path]));
+
+    render(<Inbox onOpenMetadataSettings={vi.fn()} onCatalogChanged={vi.fn()} />);
+    expect(await screen.findByText("3 tracks converted to 320 kbps MP3 across 2 albums; 3 source files deleted.")).toBeInTheDocument();
+    expect(screen.getByText("1 album and 1 track could not be converted. Three: Folder is gone.")).toBeInTheDocument();
+    expect(screen.queryByText(/Converting album/)).not.toBeInTheDocument();
+  });
+
+  it("stops batch conversion after the current album", async () => {
+    const snapshot = await inboxAdapter.loadInboxSnapshot();
+    const albums = ["One", "Two"].map((album) => ({ ...snapshot.albums[0], id: album, album, path: `C:\\Music\\Inbox\\${album}`, losslessTrackCount: 1 }));
+    vi.spyOn(inboxAdapter, "loadInboxSnapshot").mockResolvedValue({ ...snapshot, albums });
+    let finish!: (result: inboxAdapter.InboxConvertResult) => void;
+    const convert = vi.spyOn(inboxAdapter, "convertInboxLossless").mockImplementation(() => new Promise((resolve) => { finish = resolve; }));
+    render(<Inbox onOpenMetadataSettings={vi.fn()} onCatalogChanged={vi.fn()} />);
+    await screen.findByRole("row", { name: "One by Baltimoore" });
+    fireEvent.click(screen.getByRole("row", { name: "Two by Baltimoore" }), { shiftKey: true });
+    fireEvent.click(screen.getByRole("button", { name: /Convert 2 albums/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Stop after this album" }));
+    await act(async () => { finish({ convertedTracks: 1, deletedSources: 1, failures: [] }); });
+    expect(await screen.findByText("Conversion stopped; 1 album was not started.")).toBeInTheDocument();
+    expect(convert).toHaveBeenCalledExactlyOnceWith(albums[0].path);
+  });
+
   it("repairs partial embedded artwork before intake", async () => {
     const snapshot = await inboxAdapter.loadInboxSnapshot();
     const album = {

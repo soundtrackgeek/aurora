@@ -19,7 +19,6 @@ import {
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   addInboxMonitorFolder,
-  convertInboxLossless,
   embedInboxAlbumCover,
   fillInboxTrackTotals,
   inboxCoverUrl,
@@ -31,6 +30,7 @@ import {
   type InboxAlbum,
   type InboxSnapshot,
 } from "../../inbox";
+import { startInboxConversion, stopInboxConversion, takeInboxConversionOutcome, useInboxConversion } from "../../inboxConversion";
 import {
   libraryIntakeAdapter,
   libraryIntakeCategories,
@@ -104,7 +104,8 @@ export function Inbox({ onOpenMetadataSettings, onCatalogChanged }: InboxProps) 
   const [renameBusy, setRenameBusy] = useState(false);
   const [trackTotalsBusy, setTrackTotalsBusy] = useState(false);
   const [coverBusy, setCoverBusy] = useState(false);
-  const [convertBusy, setConvertBusy] = useState(false);
+  const { progress: conversion, outcome: conversionOutcome } = useInboxConversion();
+  const convertBusy = conversion !== null;
   const [excludedTrackPaths, setExcludedTrackPaths] = useState<Set<string>>(new Set());
   const [inspectorView, setInspectorView] = useState<"album" | "tags">("album");
   const [intakeScope, setIntakeScope] = useState<{ label: string; targets: InboxLibraryIntakeTarget[] } | null>(null);
@@ -163,6 +164,8 @@ export function Inbox({ onOpenMetadataSettings, onCatalogChanged }: InboxProps) 
   );
   const selectedAlbumHasLossless = Boolean(selectedAlbum?.losslessTrackCount);
   const selectedAlbumsHaveLossless = selectedAlbums.some((album) => album.losslessTrackCount > 0);
+  const selectedLosslessAlbums = selectedAlbums.filter((album) => album.losslessTrackCount > 0);
+  const selectedLosslessTrackCount = selectedLosslessAlbums.reduce((total, album) => total + album.losslessTrackCount, 0);
   const selectedAlbumsMissingTotals = selectedAlbums.filter((album) => album.tracks.some((track) => track.trackTotal === null));
   const trackTotalsDisabled = !selectedAlbumsMissingTotals.length || selectedAlbumsHaveLossless || trackTotalsBusy || renameBusy || convertBusy || coverBusy || moveBusy || taggerOpen || Boolean(intakeScope);
 
@@ -325,26 +328,28 @@ export function Inbox({ onOpenMetadataSettings, onCatalogChanged }: InboxProps) 
     }
   }
 
-  async function convertSelectedAlbum() {
-    if (!selectedAlbum || !selectedAlbum.losslessTrackCount || convertBusy) return;
-    setConvertBusy(true);
-    try {
-      const result = await convertInboxLossless(selectedAlbum.path);
-      if (result.convertedTracks) {
-        notify(`${result.convertedTracks} ${result.convertedTracks === 1 ? "track" : "tracks"} converted to 320 kbps MP3; ${result.deletedSources} source ${result.deletedSources === 1 ? "file" : "files"} deleted.`);
+  useEffect(() => {
+    if (!conversionOutcome) return;
+    const timer = window.setTimeout(() => {
+      const outcome = takeInboxConversionOutcome();
+      if (!outcome) return;
+      if (outcome.convertedTracks) {
+        notify(`${outcome.convertedTracks} ${outcome.convertedTracks === 1 ? "track" : "tracks"} converted to 320 kbps MP3${outcome.convertedAlbums > 1 ? ` across ${outcome.convertedAlbums} albums` : ""}; ${outcome.deletedSources} source ${outcome.deletedSources === 1 ? "file" : "files"} deleted.`);
       }
-      if (result.failures.length) {
-        const first = result.failures[0];
-        notify(`${result.failures.length} ${result.failures.length === 1 ? "track" : "tracks"} could not be converted. ${first.fileName}: ${first.message}`, "error");
+      if (outcome.skippedAlbums) {
+        notify(`Conversion stopped; ${outcome.skippedAlbums} ${outcome.skippedAlbums === 1 ? "album was" : "albums were"} not started.`);
       }
-      setMovePreview(null);
-      await refresh();
-    } catch (nextError) {
-      notify(nextError instanceof Error ? nextError.message : String(nextError), "error");
-    } finally {
-      setConvertBusy(false);
-    }
-  }
+      if (outcome.firstFailure) {
+        const failed = [
+          outcome.failedAlbums ? `${outcome.failedAlbums} ${outcome.failedAlbums === 1 ? "album" : "albums"}` : null,
+          outcome.failedTracks ? `${outcome.failedTracks} ${outcome.failedTracks === 1 ? "track" : "tracks"}` : null,
+        ].filter(Boolean).join(" and ");
+        notify(`${failed} could not be converted. ${outcome.firstFailure}`, "error");
+      }
+      void refresh();
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, [conversionOutcome, notify, refresh]);
 
   function intakeTargetForFolder(folder: string): InboxLibraryIntakeTarget | null {
     if (!snapshot) return null;
@@ -434,6 +439,11 @@ export function Inbox({ onOpenMetadataSettings, onCatalogChanged }: InboxProps) 
 
       {error ? <p className="inbox-banner" role="alert"><AlertTriangle />{error}</p> : null}
       <InboxMessages messages={messages} historyOpen={historyOpen} onCloseHistory={() => setHistoryOpen(false)} onDismiss={dismiss} />
+      {conversion ? <div className="inbox-banner inbox-conversion">
+        <LoaderCircle className="is-spinning" />
+        <span role="status">Converting album {conversion.current} of {conversion.total}: {conversion.albumName}{conversion.stopping ? " · stopping after this album" : ""}</span>
+        {conversion.total > 1 ? <button type="button" disabled={conversion.stopping || conversion.current === conversion.total} onClick={stopInboxConversion}>Stop after this album</button> : null}
+      </div> : null}
       {snapshot.settings.warning ? <p className="inbox-banner" role="status"><AlertTriangle />{snapshot.settings.warning}</p> : null}
 
       <div className="inbox-workspace">
@@ -498,7 +508,7 @@ export function Inbox({ onOpenMetadataSettings, onCatalogChanged }: InboxProps) 
             <header><InboxArtwork album={selectedAlbum} size={128} decorative={false} /><div><h2>{selectedAlbum.album ?? selectedAlbum.folderName}</h2><p>{selectedAlbum.artist ?? "Unknown artist"}</p></div></header>
             <dl><div><dt>Status</dt><dd className={selectedAlbum.readiness.ready ? "is-ready" : "has-issues"}>{selectedAlbum.readiness.ready ? "Ready" : "Needs attention"}</dd></div><div><dt>Folder</dt><dd title={selectedAlbum.path}>{selectedAlbum.path}</dd></div><div><dt>Tracks</dt><dd>{selectedAlbum.trackCount}</dd></div><div><dt>Format</dt><dd>{selectedAlbum.formats?.length ? selectedAlbum.formats.join(" · ") : "Unknown"}</dd></div><div><dt>Bitrate</dt><dd>{selectedAlbum.avgBitrateKbps ? `${selectedAlbum.avgBitrateKbps} kbps average` : "Unknown"}</dd></div><div><dt>Audio</dt><dd>{formatInboxSize(selectedAlbum.totalSizeBytes ?? 0)} · {formatDuration(Math.round((selectedAlbum.durationMs ?? 0) / 1000))}</dd></div><div><dt>Artwork</dt><dd className={selectedAlbum.artworkReady ? "is-ready" : "has-issues"}>{selectedAlbum.artworkTrackCount} / {selectedAlbum.trackCount} embedded</dd></div><div><dt>Genre</dt><dd>{selectedAlbum.genre ?? "Missing"}</dd></div><div><dt>Publisher</dt><dd>{selectedAlbum.publisher ?? "Missing"}</dd></div></dl>
             <section><h3>Readiness</h3>{selectedAlbum.readiness.ready ? <p className="inbox-check"><CheckCircle2 /> Tags and embedded artwork are ready for intake.</p> : <ul>{selectedAlbum.readiness.issues.map((issue) => <li key={issue}><AlertTriangle />{issue}</li>)}</ul>}{selectedAlbumsMissingTotals.length > 0 ? <button type="button" className="inbox-autotag" disabled={trackTotalsDisabled} onClick={() => void fillSelectedTrackTotals()}>{trackTotalsBusy ? <LoaderCircle className="is-spinning" /> : <Check />}<span><strong>Fill missing track totals</strong><small>{selectedAlbums.length > 1 ? `Use each album's local tracks across ${selectedAlbums.length} selected albums` : "Use this album's local tracks"} · per numbered disc</small></span></button> : null}</section>
-            {selectedAlbumHasLossless ? <button type="button" className="inbox-autotag inbox-convert" disabled={convertBusy || trackTotalsBusy} onClick={() => void convertSelectedAlbum()}>{convertBusy ? <LoaderCircle className="is-spinning" /> : <AudioLines />}<span><strong>Convert to 320 kbps MP3</strong><small>Convert {selectedAlbum.losslessTrackCount} FLAC/APE {selectedAlbum.losslessTrackCount === 1 ? "track" : "tracks"} here, verify each MP3, then delete each source</small></span></button> : null}
+            {selectedLosslessAlbums.length ? <button type="button" className="inbox-autotag inbox-convert" disabled={convertBusy || trackTotalsBusy} onClick={() => void startInboxConversion(selectedLosslessAlbums)}>{convertBusy ? <LoaderCircle className="is-spinning" /> : <AudioLines />}<span><strong>{selectedLosslessAlbums.length > 1 ? `Convert ${selectedLosslessAlbums.length} albums to 320 kbps MP3` : "Convert to 320 kbps MP3"}</strong><small>Convert {selectedLosslessTrackCount} FLAC/APE {selectedLosslessTrackCount === 1 ? "track" : "tracks"} here, verify each MP3, then delete each source</small></span></button> : null}
             {!selectedAlbumHasLossless && !selectedAlbum.artworkReady ? <button type="button" className="inbox-autotag inbox-artwork" disabled={coverBusy || trackTotalsBusy} onClick={() => void repairAlbumCover()}>{coverBusy ? <LoaderCircle className="is-spinning" /> : <ImagePlus />}<span><strong>{selectedAlbum.artworkPresent ? "Embed cover in all tracks" : "Choose album cover"}</strong><small>{selectedAlbum.artworkPresent ? `Use the displayed cover for all ${selectedAlbum.trackCount} MP3s` : "Select a JPG, PNG, GIF, BMP, or WebP image"}</small></span></button> : null}
             {!selectedAlbumHasLossless ? <>
             <section className="inbox-track-selection"><header><h3>Tracks to tag</h3><span><button type="button" onClick={() => setExcludedTrackPaths(new Set())}>All</button><button type="button" onClick={() => setExcludedTrackPaths(new Set(selectedAlbum.tracks.map((track) => track.path)))}>None</button></span></header><div>{selectedAlbum.tracks.map((track, index) => <label key={track.path}><input type="checkbox" checked={!excludedTrackPaths.has(track.path)} onChange={() => setExcludedTrackPaths((current) => { const next = new Set(current); if (next.has(track.path)) next.delete(track.path); else next.add(track.path); return next; })} /><span>{track.discNumber ? `${track.discNumber}-` : ""}{String(track.trackNumber ?? index + 1).padStart(2, "0")}</span><strong>{track.title ?? track.fileName}</strong></label>)}</div><small>{selectedTracks.length} of {selectedAlbum.trackCount} selected</small></section>

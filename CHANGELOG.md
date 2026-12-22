@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.87.0] - 2026-12-22
+
+### Added
+
+- **Batch lossless conversion in Inbox**: selecting several albums turns the inspector's convert button into **Convert N albums to 320 kbps MP3**. Albums that are already MP3 are skipped. Albums are converted one at a time with the same per-track verification before each source is deleted, and a failed album or track does not stop the others. A banner shows the current album and offers **Stop after this album**. The run continues when you leave the Inbox page, and its result is shown when you return.
+
 ## [0.86.11] - 2026-12-20
 
 ### Changed

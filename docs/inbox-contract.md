@@ -25,6 +25,8 @@ Aurora 0.24.6 provides Inbox as a device-local preparation area. Its files are o
 - Aurora writes a uniquely named same-folder temporary MP3 with FFmpeg's fixed `-b:a 320k` setting and requires a non-empty, readable output with duration and a measured bitrate in the narrow range expected around 320 kbps (including short-track container overhead). It never overwrites a same-name MP3. Only after the verified temporary file is installed does Aurora delete the corresponding FLAC or APE source; if source deletion fails, Aurora removes the new MP3 to keep that track unchanged.
 - Conversion is isolated per track. Successful tracks stay converted and have their sources removed, while a failed track retains its source and reports the first actionable FFmpeg or filesystem error in Inbox.
 
+- With several albums selected, one run converts every selected album that has FLAC or APE tracks, sequentially and through the same per-album command. A failed album does not stop later ones. **Stop after this album** lets the current album finish and leaves the remaining albums untouched. The run is held in memory: it survives leaving the Inbox page but not closing Aurora.
+
 ## Metadata providers
 
 - MusicBrainz release search and lookup use the public JSON API, a meaningful Aurora/version User-Agent, a 20-second request timeout, and one process-wide request per second.

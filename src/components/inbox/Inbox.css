@@ -10,6 +10,9 @@
 .inbox-page__header svg { width: 14px; height: 14px; }
 .inbox-banner { display: flex; align-items: center; gap: 8px; margin: 0; padding: 7px 10px; border: 1px solid rgba(245,158,11,.24); border-radius: 7px; background: rgba(94,57,8,.14); color: #e8c88c; font-size: max(var(--aurora-font-min), calc(10px + var(--aurora-font-offset))); }
 .inbox-banner svg { width: 14px; color: var(--amber); }
+.inbox-conversion > span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.inbox-conversion > button { flex: 0 0 auto; min-height: 26px; padding: 0 10px; border: 1px solid var(--border); border-radius: 6px; background: rgba(12,20,30,.84); color: #dce3ed; cursor: pointer; font: inherit; }
+.inbox-conversion > button:disabled { opacity: .5; cursor: default; }
 .inbox-banner--success { border-color: rgba(34,197,94,.24); background: rgba(22,101,52,.13); color: #8cddb0; }
 .inbox-banner--success svg { color: #5ed58f; }
 .inbox-message { display: flex; flex: 1; min-width: 0; align-items: center; gap: 8px; overflow-wrap: anywhere; }
