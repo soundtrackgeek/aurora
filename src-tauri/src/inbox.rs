@@ -1280,6 +1280,10 @@ pub(crate) fn convert_lossless_album(
     Ok(result)
 }
 
+/// MP3 encoder delay and padding add well under 100 ms; anything beyond this
+/// means audio is missing or the source header is wrong.
+const CONVERSION_DURATION_TOLERANCE_MS: u64 = 500;
+
 fn convert_lossless_track(
     ffmpeg: &Path,
     source: &Path,
@@ -1291,6 +1295,18 @@ fn convert_lossless_track(
     if destination.exists() {
         return Err("An MP3 with the same name already exists; nothing was changed.".to_owned());
     }
+    // The header states the full length even when the audio data is cut short.
+    let source_quality = inspect_audio_quality(source, &mut HashMap::new());
+    let Some(source_duration_ms) = source_quality.duration_ms.filter(|duration| *duration > 0)
+    else {
+        return Err(format!(
+            "Aurora could not read the source length, so the conversion could not be verified; the source was kept{}.",
+            source_quality
+                .scan_error
+                .map(|error| format!(" ({error})"))
+                .unwrap_or_default()
+        ));
+    };
     let temporary = album.join(format!(
         ".aurora-convert-{}-{sequence}-{index}.tmp.mp3",
         std::process::id()
@@ -1348,6 +1364,15 @@ fn convert_lossless_track(
         return Err(format!(
             "Aurora could not verify a 320 kbps MP3 output; the source was kept (size {}, duration {:?}, bitrate {:?}, scan error {:?}).",
             quality.size_bytes, quality.duration_ms, quality.bitrate_kbps, quality.scan_error
+        ));
+    }
+    let output_duration_ms = quality.duration_ms.unwrap_or_default();
+    if output_duration_ms.abs_diff(source_duration_ms) > CONVERSION_DURATION_TOLERANCE_MS {
+        let _ = fs::remove_file(&temporary);
+        return Err(format!(
+            "The MP3 length ({:.1} s) does not match the source length ({:.1} s); the source may be damaged and was kept.",
+            output_duration_ms as f64 / 1000.0,
+            source_duration_ms as f64 / 1000.0
         ));
     }
     fs::rename(&temporary, &destination).map_err(|error| {
@@ -3613,6 +3638,70 @@ mod tests {
         assert_eq!(after.album.as_deref(), Some("Test Album"));
         assert_eq!(after.year, Some(1990));
         assert_eq!(after.tracks[0].title.as_deref(), Some("Test Track"));
+    }
+
+    #[test]
+    fn conversion_compares_the_mp3_length_with_the_source() {
+        let Ok(ffmpeg) = discover_ffmpeg_executable() else {
+            return;
+        };
+        let root = tempfile::tempdir().expect("temporary Inbox root");
+        for rate in ["44100", "48000", "96000"] {
+            let source = root.path().join(format!("{rate}.flac"));
+            let generated = hidden_command(&ffmpeg)
+                .args(["-nostdin", "-loglevel", "error", "-f", "lavfi", "-i"])
+                .arg(format!("anoisesrc=d=20:r={rate}:a=0.3"))
+                .args(["-ac", "2", "-c:a", "flac"])
+                .arg(&source)
+                .stdin(Stdio::null())
+                .status()
+                .expect("generate FLAC fixture");
+            assert!(generated.success());
+            let complete = fs::read(&source).expect("read FLAC fixture");
+
+            fs::write(&source, &complete[..complete.len() / 2]).expect("truncate FLAC");
+            let error = convert_lossless_track(&ffmpeg, &source, root.path(), now_ms(), 0)
+                .expect_err("truncated source must fail");
+            assert!(
+                error.contains("does not match the source length"),
+                "{error}"
+            );
+            assert!(source.is_file());
+            assert!(!source.with_extension("mp3").exists());
+
+            fs::write(&source, &complete).expect("restore FLAC");
+            convert_lossless_track(&ffmpeg, &source, root.path(), now_ms(), 0)
+                .expect("complete source converts");
+            let duration =
+                inspect_audio_quality(&source.with_extension("mp3"), &mut HashMap::new())
+                    .duration_ms
+                    .expect("MP3 duration");
+            assert!(duration.abs_diff(20_000) < 100, "{rate}: {duration} ms");
+            assert!(!source.exists());
+        }
+        let leftovers = fs::read_dir(root.path())
+            .expect("list folder")
+            .filter_map(Result::ok)
+            .filter(|entry| entry.file_name().to_string_lossy().starts_with(".aurora-"))
+            .count();
+        assert_eq!(leftovers, 0);
+    }
+
+    #[test]
+    fn conversion_keeps_a_source_with_an_unreadable_length() {
+        let root = tempfile::tempdir().expect("temporary Inbox root");
+        let source = root.path().join("track.flac");
+        fs::write(&source, b"not a FLAC file").expect("source fixture");
+        let error = convert_lossless_track(
+            Path::new("missing-ffmpeg"),
+            &source,
+            root.path(),
+            now_ms(),
+            0,
+        )
+        .expect_err("unknown length must fail");
+        assert!(error.contains("could not read the source length"));
+        assert!(source.is_file());
     }
 
     #[test]

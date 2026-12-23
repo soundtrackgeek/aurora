@@ -22,10 +22,11 @@ Aurora 0.24.6 provides Inbox as a device-local preparation area. Its files are o
 
 - Any FLAC or APE track blocks Ready and keeps the MP3-only tag, artwork, rename, and intake tools disabled until conversion completes.
 - **Convert to 320 kbps MP3** has no format options. Aurora finds FFmpeg beside the executable, on `PATH`, or at the standard local `C:\ffmpeg\bin\ffmpeg.exe` location, then maps the first audio stream, source metadata, and optional attached artwork into a 320 kbps `libmp3lame` output beside the source.
-- Aurora writes a uniquely named same-folder temporary MP3 with FFmpeg's fixed `-b:a 320k` setting and requires a non-empty, readable output with duration and a measured bitrate in the narrow range expected around 320 kbps (including short-track container overhead). It never overwrites a same-name MP3. Only after the verified temporary file is installed does Aurora delete the corresponding FLAC or APE source; if source deletion fails, Aurora removes the new MP3 to keep that track unchanged.
+- Aurora writes a uniquely named same-folder temporary MP3 with FFmpeg's fixed `-b:a 320k` setting and requires a non-empty, readable output with duration and a measured bitrate in the narrow range expected around 320 kbps (including short-track container overhead). The MP3 length must also match the length in the source header within 0.5 seconds; a mismatch, or a source with no readable length, keeps the source and leaves no MP3. It never overwrites a same-name MP3. Only after the verified temporary file is installed does Aurora delete the corresponding FLAC or APE source; if source deletion fails, Aurora removes the new MP3 to keep that track unchanged.
 - Conversion is isolated per track. Successful tracks stay converted and have their sources removed, while a failed track retains its source and reports the first actionable FFmpeg or filesystem error in Inbox.
 
 - With several albums selected, one run converts every selected album that has FLAC or APE tracks, sequentially and through the same per-album command. A failed album does not stop later ones. **Stop after this album** lets the current album finish and leaves the remaining albums untouched. The run is held in memory: it survives leaving the Inbox page but not closing Aurora.
+- **Failed conversions** lists every failed album of the latest run with all its track or album errors until dismissed or a new run starts. **Select failed albums** shows All folders and selects the failed albums still in Inbox.
 
 ## Metadata providers
 

@@ -30,7 +30,7 @@ import {
   type InboxAlbum,
   type InboxSnapshot,
 } from "../../inbox";
-import { startInboxConversion, stopInboxConversion, takeInboxConversionOutcome, useInboxConversion } from "../../inboxConversion";
+import { dismissInboxConversionFailures, startInboxConversion, stopInboxConversion, takeInboxConversionOutcome, useInboxConversion } from "../../inboxConversion";
 import {
   libraryIntakeAdapter,
   libraryIntakeCategories,
@@ -104,7 +104,7 @@ export function Inbox({ onOpenMetadataSettings, onCatalogChanged }: InboxProps) 
   const [renameBusy, setRenameBusy] = useState(false);
   const [trackTotalsBusy, setTrackTotalsBusy] = useState(false);
   const [coverBusy, setCoverBusy] = useState(false);
-  const { progress: conversion, outcome: conversionOutcome } = useInboxConversion();
+  const { progress: conversion, outcome: conversionOutcome, failedAlbums: conversionFailures } = useInboxConversion();
   const convertBusy = conversion !== null;
   const [excludedTrackPaths, setExcludedTrackPaths] = useState<Set<string>>(new Set());
   const [inspectorView, setInspectorView] = useState<"album" | "tags">("album");
@@ -180,6 +180,23 @@ export function Inbox({ onOpenMetadataSettings, onCatalogChanged }: InboxProps) 
     setMovePreview(null);
     setReplacementConfirmed(false);
     if (folderAlbums[0]?.losslessTrackCount) setInspectorView("album");
+  }
+
+  const failedConversionPaths = new Set(conversionFailures.map((failure) => failure.albumPath));
+  const failedConversionAlbums = snapshot?.albums.filter((album) => failedConversionPaths.has(album.path)) ?? [];
+
+  function selectFailedConversions() {
+    const firstId = failedConversionAlbums[0]?.id;
+    if (!firstId) return;
+    // Failed albums can sit in several monitored folders, so show them all.
+    setSelectedFolder(null);
+    setSelectedAlbumId(firstId);
+    setSelectedAlbumIds(new Set(failedConversionAlbums.map((album) => album.id)));
+    setAlbumSelectionAnchorId(firstId);
+    setExcludedTrackPaths(new Set());
+    setMovePreview(null);
+    setReplacementConfirmed(false);
+    setInspectorView("album");
   }
 
   function selectAlbum(album: InboxAlbum, ctrl: boolean, shift: boolean) {
@@ -339,12 +356,12 @@ export function Inbox({ onOpenMetadataSettings, onCatalogChanged }: InboxProps) 
       if (outcome.skippedAlbums) {
         notify(`Conversion stopped; ${outcome.skippedAlbums} ${outcome.skippedAlbums === 1 ? "album was" : "albums were"} not started.`);
       }
-      if (outcome.firstFailure) {
+      if (outcome.failedAlbums || outcome.failedTracks) {
         const failed = [
           outcome.failedAlbums ? `${outcome.failedAlbums} ${outcome.failedAlbums === 1 ? "album" : "albums"}` : null,
           outcome.failedTracks ? `${outcome.failedTracks} ${outcome.failedTracks === 1 ? "track" : "tracks"}` : null,
         ].filter(Boolean).join(" and ");
-        notify(`${failed} could not be converted. ${outcome.firstFailure}`, "error");
+        notify(`${failed} could not be converted. See Failed conversions for the reasons.`, "error");
       }
       void refresh();
     }, 0);
@@ -444,6 +461,10 @@ export function Inbox({ onOpenMetadataSettings, onCatalogChanged }: InboxProps) 
         <span role="status">Converting album {conversion.current} of {conversion.total}: {conversion.albumName}{conversion.stopping ? " · stopping after this album" : ""}</span>
         {conversion.total > 1 ? <button type="button" disabled={conversion.stopping || conversion.current === conversion.total} onClick={stopInboxConversion}>Stop after this album</button> : null}
       </div> : null}
+      {conversionFailures.length ? <section className="inbox-conversion-failures" aria-label="Failed conversions">
+        <header><AlertTriangle /><strong>Failed conversions ({conversionFailures.length} {conversionFailures.length === 1 ? "album" : "albums"})</strong><button type="button" disabled={!failedConversionAlbums.length} onClick={selectFailedConversions}>Select failed albums</button><button type="button" onClick={dismissInboxConversionFailures}>Dismiss</button></header>
+        <ul>{conversionFailures.map((failure) => <li key={failure.albumPath}><strong title={failure.albumPath}>{failure.albumName}</strong><ul>{failure.reasons.map((reason, index) => <li key={index}>{reason}</li>)}</ul></li>)}</ul>
+      </section> : null}
       {snapshot.settings.warning ? <p className="inbox-banner" role="status"><AlertTriangle />{snapshot.settings.warning}</p> : null}
 
       <div className="inbox-workspace">

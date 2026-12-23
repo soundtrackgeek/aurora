@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.87.1] - 2026-12-23
+
+### Changed
+
+- **All failed Inbox conversions are listed**: after a conversion run, **Failed conversions** shows every album that failed with the reason for each failed track, instead of only the first error. **Select failed albums** selects them across all monitored folders so they can be retried. The list stays until it is dismissed or a new run starts.
+
+### Fixed
+
+- **Inbox conversion checks the MP3's length against the source**: a truncated FLAC or APE file could decode partway, pass verification as a shorter MP3, and have its source deleted. The MP3 must now match the length stated in the source's header within 0.5 seconds; otherwise the MP3 is discarded and the source kept. A source whose length cannot be read is not converted.
+
 ## [0.87.0] - 2026-12-22
 
 ### Added

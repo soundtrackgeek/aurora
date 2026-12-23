@@ -410,8 +410,20 @@ describe("Inbox", () => {
 
     render(<Inbox onOpenMetadataSettings={vi.fn()} onCatalogChanged={vi.fn()} />);
     expect(await screen.findByText("3 tracks converted to 320 kbps MP3 across 2 albums; 3 source files deleted.")).toBeInTheDocument();
-    expect(screen.getByText("1 album and 1 track could not be converted. Three: Folder is gone.")).toBeInTheDocument();
+    expect(screen.getByText("1 album and 1 track could not be converted. See Failed conversions for the reasons.")).toBeInTheDocument();
     expect(screen.queryByText(/Converting album/)).not.toBeInTheDocument();
+
+    const failures = screen.getByRole("region", { name: "Failed conversions" });
+    expect(within(failures).getByText("Three").closest("li")).toHaveTextContent("Folder is gone.");
+    expect(within(failures).getByText("Four").closest("li")).toHaveTextContent("2.flac: Bad data.");
+    expect(within(failures).queryByText("One")).not.toBeInTheDocument();
+    fireEvent.click(within(failures).getByRole("button", { name: "Select failed albums" }));
+    for (const [name, selected] of [["One", "false"], ["Two", "false"], ["Three", "true"], ["Four", "true"]]) {
+      expect(screen.getByRole("row", { name: `${name} by Baltimoore` })).toHaveAttribute("aria-selected", selected);
+    }
+    expect(screen.getByRole("button", { name: /Convert 2 albums to 320 kbps MP3/ })).toBeEnabled();
+    fireEvent.click(within(failures).getByRole("button", { name: "Dismiss" }));
+    expect(screen.queryByRole("region", { name: "Failed conversions" })).not.toBeInTheDocument();
   });
 
   it("stops batch conversion after the current album", async () => {
