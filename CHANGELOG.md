@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.88.1] - 2026-12-23
+
+### Changed
+
+- **Discogs label numbers are removed**: the number Discogs adds to tell labels with the same name apart, such as `Columbia (2)`, no longer appears in search results or in the Publisher tag.
+
+### Fixed
+
+- **Readable Tracks column in the Album Auto-Tagger**: the column was too narrow and cut off the comparison, as in "14 · ex…". It now fits text such as "16 · 2 missing" and scales with the font size setting.
+
 ## [0.88.0] - 2026-12-23
 
 ### Added

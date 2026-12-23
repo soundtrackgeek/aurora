@@ -2827,7 +2827,7 @@ fn search_discogs(request: &ReleaseSearchRequest) -> Result<Vec<ReleaseCandidate
                 original_year: None,
                 country: text(row, "country"),
                 format: formats.first().cloned(),
-                publisher: labels.first().cloned(),
+                publisher: labels.first().map(|name| strip_discogs_numbering(name)),
                 track_count: None,
                 cover_url: text(row, "cover_image"),
             })
@@ -2883,8 +2883,8 @@ fn discogs_track_count(release: &Value) -> Option<u32> {
         .filter(|count| *count > 0)
 }
 
-/// Removes the number Discogs adds to tell artists with the same name apart, such as
-/// "Sam Smith (12)", from every artist in a credit. Its numbering starts at 2.
+/// Removes the number Discogs adds to tell artists or labels with the same name apart, such as
+/// "Sam Smith (12)" or "Columbia (2)", from every name in a credit. Its numbering starts at 2.
 fn strip_discogs_numbering(credit: &str) -> String {
     let mut result = String::with_capacity(credit.len());
     let mut rest = credit;
@@ -3110,7 +3110,7 @@ fn discogs_detail(id: &str) -> Result<ReleaseCandidateDetail, String> {
         original_year,
         country: text(&value, "country"),
         format: formats.first().cloned(),
-        publisher: labels.first().cloned(),
+        publisher: labels.first().map(|name| strip_discogs_numbering(name)),
         track_count: Some(tracks.len() as u32),
         cover_url: text(&value, "thumb").or_else(|| text(&value, "cover_image")),
     };
@@ -3557,6 +3557,7 @@ mod tests {
             ("Sam Smith (12) & Normani", "Sam Smith & Normani"),
             ("Nirvana (2), Genesis (3)", "Nirvana, Genesis"),
             ("Bush (2)*", "Bush*"),
+            ("Columbia (2)", "Columbia"),
             ("The Beatles", "The Beatles"),
             ("Prince (Live)", "Prince (Live)"),
             ("Band (1)", "Band (1)"),
