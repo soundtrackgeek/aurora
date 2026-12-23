@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.88.2] - 2026-12-23
+
+### Changed
+
+- **Releases are Windows only**: the release workflow no longer tests or builds on macOS. A shortage of GitHub's macOS runners had kept versions 0.87.0 to 0.88.0 from being published for Windows as well. Installed Mac copies keep working but get no further updates; **Check for updates** on a Mac reports an error.
+
 ## [0.88.1] - 2026-12-23
 
 ### Changed

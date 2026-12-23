@@ -6,11 +6,11 @@ import path from 'node:path';
 import { prepareAssets } from './prepare-release-assets.mjs';
 import { mergeAssets } from './merge-release-assets.mjs';
 
-function fixture(t) {
+function fixture(t, releasePlatforms = ['windows', 'macos']) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'release-assets-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const identity = { version: '1.2.3', tag: 'v1.2.3', repository: 'owner/app' };
-  for (const platform of ['windows', 'macos']) {
+  for (const platform of releasePlatforms) {
     const bundleRoot = path.join(root, `bundle-${platform}`);
     fs.mkdirSync(bundleRoot);
     const archive = platform === 'windows' ? 'Test App_1.2.3_x64-setup.exe' : 'Test App.app.tar.gz';
@@ -19,8 +19,15 @@ function fixture(t) {
     if (platform === 'macos') fs.writeFileSync(path.join(bundleRoot, 'Test App_1.2.3_universal.dmg'), 'fixture dmg');
     prepareAssets({ ...identity, platform, bundleRoot, outputDir: path.join(root, 'inputs', platform), notes: 'Release notes' });
   }
-  return { ...identity, inputDir: path.join(root, 'inputs'), outputDir: path.join(root, 'output') };
+  return { ...identity, inputDir: path.join(root, 'inputs'), outputDir: path.join(root, 'output'), releasePlatforms };
 }
+
+test('publishes a Windows-only release by default', t => {
+  const args = { ...fixture(t, ['windows']), releasePlatforms: undefined };
+  const result = mergeAssets(args);
+  assert.deepEqual(Object.keys(result.platforms).sort(), ['windows-x86_64', 'windows-x86_64-nsis']);
+  assert.deepEqual(fs.readdirSync(args.outputDir).sort(), ['Test.App_1.2.3_x64-setup.exe', 'Test.App_1.2.3_x64-setup.exe.sig', 'latest.json']);
+});
 
 test('assembles both Mac architectures and Windows before publishing one manifest', t => {
   const args = fixture(t);
@@ -33,7 +40,7 @@ test('assembles both Mac architectures and Windows before publishing one manifes
   assert.ok(fs.readdirSync(args.outputDir).some(file => file.endsWith('.dmg')));
 });
 
-test('rejects a missing Mac architecture instead of publishing a Windows-only update', t => {
+test('rejects a missing Mac architecture when the release includes macOS', t => {
   const args = fixture(t);
   const file = path.join(args.inputDir, 'macos', 'manifest-macos.json');
   const manifest = JSON.parse(fs.readFileSync(file));

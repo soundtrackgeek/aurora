@@ -289,11 +289,11 @@ macOS Network Mode, by contrast, already has a settings-backed connections model
 
 ### 19. Make tests deterministic and match CI to release platforms
 
-**Today.** At least nine commits exist only to stabilize tests on release runners: Charts scroll and refresh, Inbox rename readiness, PCM ordering, and storage locks. The `verify` job runs only on `windows-latest`, but releases also build for macOS, so macOS-only breakage first appears at release time (for example `39fa8f9` and `51382c0`).
+**Today.** At least nine commits exist only to stabilize tests on release runners: Charts scroll and refresh, Inbox rename readiness, PCM ordering, and storage locks. The `verify` job runs only on `windows-latest`, and since 0.88.2 releases are Windows only, so macOS-only breakage is not caught automatically (earlier examples: `39fa8f9` and `51382c0`).
 
 **How to improve.**
 
-- Add a `macos-latest` leg to `verify`, at least running `cargo clippy` and `cargo test` for `cfg(target_os = "macos")` code.
+- If macOS releases return, add a `macos-latest` leg to `verify`, at least running `cargo clippy` and `cargo test` for `cfg(target_os = "macos")` code.
 - Standardize on fake timers and an injectable clock in hooks; several tests have already moved to deterministic timer control.
 - Add a few Playwright smoke flows against the browser preview, in line with AGENTS.md's preference for browser-based testing.
 - After [#1](#1-split-apptsx-into-domain-modules), test domain hooks in isolation instead of mounting all of `App`.

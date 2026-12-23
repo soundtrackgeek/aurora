@@ -6,6 +6,8 @@ Aurora **0.86.1** aligns `sort:score..` / `sort:fscore..` with `sort:rank..` / `
 
 ## Faster album tag saves and quieter background scans
 
+Aurora **0.88.2** is released for Windows only. Releases no longer wait for a macOS build; see [macOS builds](#macos-builds-and-in-app-updates-0255).
+
 Aurora **0.88.1** also removes Discogs' number from record labels, so `Columbia (2)` is shown and tagged as `Columbia`, and widens the Album Auto-Tagger's Tracks column so the exact, extra or missing comparison is readable.
 
 Aurora **0.88.0** shows track counts for Discogs releases in the Album Auto-Tagger, with the same exact, extra or missing comparison as MusicBrainz, so a Discogs release with the right number of tracks can now rank first. Artist names no longer include the number Discogs adds to tell namesakes apart: `Sam Smith (12)` is shown and tagged as `Sam Smith`.
@@ -633,13 +635,13 @@ Pending tag recovery restores orphaned retry entries and gives previously blocke
 
 Title corrections made in Aurora are saved and verified in the MP3 files themselves. Music Library 0.145.20 or later imports these titles and subsequent ratings automatically, including title search updates. Previously exhausted sync entries need a retry after updating Music Library.
 
-## macOS installers and in-app updates (0.25.5)
+## macOS builds and in-app updates (0.25.5)
 
-Every version bump on `master` builds Windows installers and a **universal macOS DMG** (Apple Silicon and Intel). Release publication waits for both platforms, Apple signature/notarization checks, updater signatures, and a combined `latest.json`. The Mac updater uses the signed `.app.tar.gz` archive; the DMG is for first installation. Download the DMG from GitHub Releases, open it, and drag the app into Applications before launching it.
+From 0.88.2, releases are **Windows only**: no macOS DMG or updater archive is built or published, and `latest.json` lists only Windows. A Mac copy that is already installed keeps working but gets no further updates, and **Check for updates** on it reports an error. For a newer version on a Mac, build it locally as described below. The signing notes are kept in case macOS releases return.
 
 Use the toolbar’s **Check for updates** button to check from inside the app. Available updates download, install, and restart the app. Automatic checks remain enabled according to the app’s existing settings. App data and the music catalog remain outside the application bundle. Aurora saves pending playback/history before installing.
 
-The repositories already have their Tauri updater signing keys. Standard Mac distribution additionally needs a **Developer ID Application** certificate and Apple notarization credentials. These are different from an App Store Apple Distribution certificate. Release builds fail rather than publish an unsigned or unnotarized Mac app.
+The repositories already have their Tauri updater signing keys. Standard Mac distribution additionally needs a **Developer ID Application** certificate and Apple notarization credentials. These are different from an App Store Apple Distribution certificate. The release workflow does not currently use them.
 
 To configure both repositories from a local `.p12` export, run this helper in either repository:
 
@@ -649,7 +651,7 @@ python3 scripts/configure-macos-signing.py /absolute/path/DeveloperID.p12 --repo
 
 It prompts privately for the export password and an Apple app-specific password, validates the certificate type, and sends values directly to GitHub secrets. It does not print secret values. Required secrets: `APPLE_CERTIFICATE` (base64 `.p12`), `APPLE_CERTIFICATE_PASSWORD`, `APPLE_SIGNING_IDENTITY`, `APPLE_ID`, `APPLE_PASSWORD` (app-specific), and `APPLE_TEAM_ID`. Alternatively, notarization can use `APPLE_API_KEY`, `APPLE_API_ISSUER`, and `APPLE_API_PRIVATE_KEY` (the `.p8` contents), with the same certificate secrets. Keep signing files outside the repository.
 
-Reference: [Tauri macOS signing](https://v2.tauri.app/distribute/sign/macos/) and [Tauri updater artifacts](https://v2.tauri.app/plugin/updater/). First deployment still requires configuring those Apple secrets and verifying the published release on a Mac. Do not rotate the existing Tauri updater keys: installed apps trust their current public keys.
+Reference: [Tauri macOS signing](https://v2.tauri.app/distribute/sign/macos/) and [Tauri updater artifacts](https://v2.tauri.app/plugin/updater/). Do not rotate the existing Tauri updater keys: installed apps trust their current public keys.
 
 For an unsigned local development build only, use `npm run tauri -- build --debug --bundles app --config '{"bundle":{"createUpdaterArtifacts":false}}'`. This is not a distributable notarized release.
 
@@ -1033,7 +1035,7 @@ npm run tauri -- build
 
 ## Releases and in-app updates
 
-Every successful push to `master` that changes the version runs the verification gate on Windows and macOS while it builds the Windows NSIS setup executable and the signed, notarized macOS universal app in parallel. Only when every verification and build job passes does it sign the updater artifacts, create the matching SemVer tag and GitHub Release, and upload `latest.json`. The Rust caches leave out rust-cache's environment hash, so a runner image that ships a newer preinstalled Rust does not force a full rebuild; the pinned `rust-toolchain.toml` is still part of each key. The workflow can also be started manually to retry publication of the current version.
+Every successful push to `master` that changes the version runs the verification gate on Windows while it builds and signs the Windows NSIS setup executable in parallel. Only when both jobs pass does it create the matching SemVer tag and GitHub Release, and upload `latest.json`. The Rust caches leave out rust-cache's environment hash, so a runner image that ships a newer preinstalled Rust does not force a full rebuild; the pinned `rust-toolchain.toml` is still part of each key. The workflow can also be started manually to retry publication of the current version.
 
 Before pushing a new version:
 
@@ -1061,7 +1063,7 @@ Album moves now retain their preview, confirmation, progress, and errors when na
 Automatic catalog sync stays album-sized with Music Library 0.145.14. Albums requiring broader reconciliation remain blocked with their file edits and local overlays retained; review an import in Music Library before retrying sync. Background sync no longer starts a whole-catalog import that holds up removal previews.
 Aurora checks the companion bounded-sync capability before automatic tag sync; older Music Library helpers leave queued edits pending with an update message.
 
-The macOS release gate verifies both architectures with `xcrun lipo "$executable" -verify_arch arm64` and `xcrun lipo "$executable" -verify_arch x86_64`, followed by signature and notarization validation.
+Until 0.88.2, the macOS release gate verified both architectures with `xcrun lipo "$executable" -verify_arch arm64` and `xcrun lipo "$executable" -verify_arch x86_64`, followed by signature and notarization validation.
 
 Release-note comparisons normalize Windows and Unix line endings; version, note content, artifact and signature checks remain required.
 

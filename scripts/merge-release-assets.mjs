@@ -2,11 +2,17 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-export function mergeAssets({ inputDir, outputDir, version, tag, repository }) {
+const requiredKeys = {
+  windows: ['windows-x86_64', 'windows-x86_64-nsis'],
+  macos: ['darwin-aarch64', 'darwin-aarch64-app', 'darwin-x86_64', 'darwin-x86_64-app'],
+};
+
+// Releases are Windows-only; pass both platforms to assemble a release that includes macOS.
+export function mergeAssets({ inputDir, outputDir, version, tag, repository, releasePlatforms = ['windows'] }) {
   const platforms = {};
   let notes;
   fs.mkdirSync(outputDir, { recursive: true });
-  for (const platform of ['windows', 'macos']) {
+  for (const platform of releasePlatforms) {
     const folder = path.join(inputDir, platform);
     const manifest = JSON.parse(fs.readFileSync(path.join(folder, `manifest-${platform}.json`), 'utf8'));
     if (typeof manifest.notes !== 'string') throw new Error('Release notes must be text');
@@ -28,7 +34,7 @@ export function mergeAssets({ inputDir, outputDir, version, tag, repository }) {
       platforms[key] = entry;
     }
   }
-  for (const key of ['windows-x86_64', 'windows-x86_64-nsis', 'darwin-aarch64', 'darwin-aarch64-app', 'darwin-x86_64', 'darwin-x86_64-app']) {
+  for (const key of releasePlatforms.flatMap(platform => requiredKeys[platform])) {
     if (!platforms[key]) throw new Error(`Required updater platform missing: ${key}`);
   }
   const result = { version, notes, pub_date: new Date().toISOString(), platforms };
