@@ -48,6 +48,12 @@ const DISCOGS_SERVICE: &str = "Aurora";
 const DISCOGS_TOKEN_USER: &str = "Discogs personal access token";
 const DISCOGS_KEY_USER: &str = "Discogs consumer key";
 const DISCOGS_SECRET_USER: &str = "Discogs consumer secret";
+/// Requests left unspent when filling in track counts, so opening a release still works.
+const DISCOGS_REQUEST_RESERVE: usize = 5;
+const HTTP_TIMEOUT: Duration = Duration::from_secs(20);
+const DISCOGS_TRACK_COUNT_TIMEOUT: Duration = Duration::from_secs(8);
+const DISCOGS_RELEASE_CACHE_AGE: Duration = Duration::from_secs(60 * 60);
+const DISCOGS_RELEASE_CACHE_LIMIT: usize = 200;
 const USER_AGENT: &str = concat!(
     "Aurora/",
     env!("CARGO_PKG_VERSION"),
@@ -2772,7 +2778,8 @@ fn search_musicbrainz(
 
 fn search_discogs(request: &ReleaseSearchRequest) -> Result<Vec<ReleaseCandidate>, String> {
     let auth = discogs_auth().ok_or_else(|| "Add a Discogs personal token or consumer key and secret in Settings before searching Discogs.".to_owned())?;
-    let response = http_client()?
+    let client = http_client()?;
+    let response = client
         .get("https://api.discogs.com/database/search")
         .header(reqwest::header::AUTHORIZATION, discogs_authorization(&auth))
         .query(&[
@@ -2784,6 +2791,11 @@ fn search_discogs(request: &ReleaseSearchRequest) -> Result<Vec<ReleaseCandidate
         .send()
         .map_err(|_| "Aurora could not connect to Discogs.".to_owned())?;
     let status = response.status();
+    let remaining_requests = response
+        .headers()
+        .get("x-discogs-ratelimit-remaining")
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.parse::<usize>().ok());
     let value: Value = response
         .error_for_status()
         .map_err(|_| {
@@ -2791,7 +2803,7 @@ fn search_discogs(request: &ReleaseSearchRequest) -> Result<Vec<ReleaseCandidate
         })?
         .json()
         .map_err(|error| format!("Discogs returned invalid data: {error}"))?;
-    Ok(value
+    let mut candidates = value
         .get("results")
         .and_then(Value::as_array)
         .into_iter()
@@ -2801,7 +2813,7 @@ fn search_discogs(request: &ReleaseSearchRequest) -> Result<Vec<ReleaseCandidate
             let raw_title = text(row, "title")?;
             let (artist, title) = raw_title.split_once(" - ").map_or_else(
                 || (request.artist.clone(), raw_title.clone()),
-                |(artist, title)| (artist.to_owned(), title.to_owned()),
+                |(artist, title)| (strip_discogs_numbering(artist), title.to_owned()),
             );
             let formats = strings(row, "format");
             let labels = strings(row, "label");
@@ -2820,7 +2832,133 @@ fn search_discogs(request: &ReleaseSearchRequest) -> Result<Vec<ReleaseCandidate
                 cover_url: text(row, "cover_image"),
             })
         })
-        .collect())
+        .collect::<Vec<_>>();
+    fill_discogs_track_counts(&client, &auth, &mut candidates, remaining_requests);
+    Ok(candidates)
+}
+
+/// Discogs search rows carry no track count, so each release is looked up for its tracklist.
+/// The lookups run side by side and stay inside the per-minute request allowance; a release
+/// that could not be read simply keeps an unknown count.
+fn fill_discogs_track_counts(
+    client: &Client,
+    auth: &DiscogsAuth,
+    candidates: &mut [ReleaseCandidate],
+    remaining_requests: Option<usize>,
+) {
+    let mut budget = remaining_requests.map_or(usize::MAX, |remaining| {
+        remaining.saturating_sub(DISCOGS_REQUEST_RESERVE)
+    });
+    thread::scope(|scope| {
+        for candidate in candidates {
+            if let Some(release) = cached_discogs_release(&candidate.id) {
+                candidate.track_count = discogs_track_count(&release);
+            } else if budget > 0 {
+                budget -= 1;
+                scope.spawn(move || {
+                    candidate.track_count =
+                        discogs_release(client, auth, &candidate.id, DISCOGS_TRACK_COUNT_TIMEOUT)
+                            .ok()
+                            .and_then(|release| discogs_track_count(&release));
+                });
+            }
+        }
+    });
+}
+
+/// The tracklist rows that are tracks rather than section headings.
+fn discogs_playable_rows(release: &Value) -> Vec<&Value> {
+    release
+        .get("tracklist")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|row| text(row, "type_").as_deref() != Some("heading"))
+        .collect()
+}
+
+fn discogs_track_count(release: &Value) -> Option<u32> {
+    u32::try_from(discogs_playable_rows(release).len())
+        .ok()
+        .filter(|count| *count > 0)
+}
+
+/// Removes the number Discogs adds to tell artists with the same name apart, such as
+/// "Sam Smith (12)", from every artist in a credit. Its numbering starts at 2.
+fn strip_discogs_numbering(credit: &str) -> String {
+    let mut result = String::with_capacity(credit.len());
+    let mut rest = credit;
+    while let Some(start) = rest.find(" (") {
+        let inner = &rest[start + 2..];
+        let digits = inner.bytes().take_while(u8::is_ascii_digit).count();
+        let after = inner[digits..].strip_prefix(')').filter(|after| {
+            (1..=3).contains(&digits)
+                && inner[..digits]
+                    .parse::<u32>()
+                    .is_ok_and(|number| number >= 2)
+                && !after.starts_with(char::is_alphanumeric)
+        });
+        if let Some(after) = after {
+            result.push_str(&rest[..start]);
+            rest = after;
+        } else {
+            result.push_str(&rest[..start + 2]);
+            rest = inner;
+        }
+    }
+    result.push_str(rest);
+    result
+}
+
+type DiscogsReleaseCache = HashMap<String, (Instant, Value)>;
+
+fn discogs_release_cache() -> &'static Mutex<DiscogsReleaseCache> {
+    static CACHE: OnceLock<Mutex<DiscogsReleaseCache>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn cached_discogs_release(id: &str) -> Option<Value> {
+    discogs_release_cache()
+        .lock()
+        .ok()?
+        .get(id)
+        .filter(|(fetched, _)| fetched.elapsed() < DISCOGS_RELEASE_CACHE_AGE)
+        .map(|(_, release)| release.clone())
+}
+
+/// Reads one release, reusing the copy a recent search already downloaded.
+fn discogs_release(
+    client: &Client,
+    auth: &DiscogsAuth,
+    id: &str,
+    timeout: Duration,
+) -> Result<Value, String> {
+    if let Some(release) = cached_discogs_release(id) {
+        return Ok(release);
+    }
+    let response = client
+        .get(format!("https://api.discogs.com/releases/{id}"))
+        .header(reqwest::header::AUTHORIZATION, discogs_authorization(auth))
+        .timeout(timeout)
+        .send()
+        .map_err(|_| "Aurora could not connect to Discogs.".to_owned())?;
+    let status = response.status();
+    let release: Value = response
+        .error_for_status()
+        .map_err(|_| {
+            format!(
+                "Discogs release lookup failed with HTTP {status}. Check the saved credentials."
+            )
+        })?
+        .json()
+        .map_err(|error| format!("Discogs returned invalid release data: {error}"))?;
+    if let Ok(mut cache) = discogs_release_cache().lock() {
+        if cache.len() >= DISCOGS_RELEASE_CACHE_LIMIT {
+            cache.clear();
+        }
+        cache.insert(id.to_owned(), (Instant::now(), release.clone()));
+    }
+    Ok(release)
 }
 
 fn musicbrainz_detail(id: &str, retries: u8) -> Result<ReleaseCandidateDetail, String> {
@@ -2910,22 +3048,7 @@ fn discogs_detail(id: &str) -> Result<ReleaseCandidateDetail, String> {
     let auth = discogs_auth().ok_or_else(|| {
         "Add Discogs credentials in Settings before opening a Discogs release.".to_owned()
     })?;
-    let url = format!("https://api.discogs.com/releases/{id}");
-    let response = http_client()?
-        .get(url)
-        .header(reqwest::header::AUTHORIZATION, discogs_authorization(&auth))
-        .send()
-        .map_err(|_| "Aurora could not connect to Discogs.".to_owned())?;
-    let status = response.status();
-    let value: Value = response
-        .error_for_status()
-        .map_err(|_| {
-            format!(
-                "Discogs release lookup failed with HTTP {status}. Check the saved credentials."
-            )
-        })?
-        .json()
-        .map_err(|error| format!("Discogs returned invalid release data: {error}"))?;
+    let value = discogs_release(&http_client()?, &auth, id, HTTP_TIMEOUT)?;
     let artist = value
         .get("artists_sort")
         .and_then(Value::as_str)
@@ -2937,16 +3060,9 @@ fn discogs_detail(id: &str) -> Result<ReleaseCandidateDetail, String> {
                 .and_then(|rows| rows.first())
                 .and_then(|row| text(row, "name"))
         })
+        .map(|name| strip_discogs_numbering(&name))
         .unwrap_or_default();
-    let rows = value
-        .get("tracklist")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
-    let playable = rows
-        .iter()
-        .filter(|row| text(row, "type_").as_deref() != Some("heading"))
-        .collect::<Vec<_>>();
+    let playable = discogs_playable_rows(&value);
     let positions = discogs_positions(
         &playable
             .iter()
@@ -3032,7 +3148,7 @@ fn discogs_master_year(value: &Value, auth: &DiscogsAuth) -> Result<Option<i32>,
 fn http_client() -> Result<Client, String> {
     Client::builder()
         .user_agent(USER_AGENT)
-        .timeout(Duration::from_secs(20))
+        .timeout(HTTP_TIMEOUT)
         .build()
         .map_err(|error| format!("Could not start metadata networking: {error}"))
 }
@@ -3433,6 +3549,61 @@ mod tests {
     }
     use id3::{Tag, TagLike, Version};
     use std::io::Cursor;
+
+    #[test]
+    fn discogs_artist_numbering_is_removed_from_every_credited_artist() {
+        for (credit, expected) in [
+            ("Sam Smith (12)", "Sam Smith"),
+            ("Sam Smith (12) & Normani", "Sam Smith & Normani"),
+            ("Nirvana (2), Genesis (3)", "Nirvana, Genesis"),
+            ("Bush (2)*", "Bush*"),
+            ("The Beatles", "The Beatles"),
+            ("Prince (Live)", "Prince (Live)"),
+            ("Band (1)", "Band (1)"),
+            ("Apollo (1969)", "Apollo (1969)"),
+            ("Bj\u{f6}rk (\u{e9}) (4)", "Bj\u{f6}rk (\u{e9})"),
+            ("Open (12", "Open (12"),
+        ] {
+            assert_eq!(strip_discogs_numbering(credit), expected);
+        }
+    }
+
+    #[test]
+    fn discogs_track_count_ignores_headings_and_missing_tracklists() {
+        let release = serde_json::json!({"tracklist": [
+            {"type_": "heading", "title": "CD 1"},
+            {"type_": "track", "position": "1", "title": "One"},
+            {"type_": "track", "position": "2", "title": "Two"},
+        ]});
+        assert_eq!(discogs_track_count(&release), Some(2));
+        assert_eq!(discogs_track_count(&serde_json::json!({})), None);
+    }
+
+    /// Run by hand with `DISCOGS_TOKEN`, or `DISCOGS` and `DISCOGS_SECRET`, set.
+    #[test]
+    #[ignore = "uses the live Discogs API"]
+    fn live_discogs_search_has_clean_artists_and_track_counts() {
+        let started = Instant::now();
+        let rows = search_discogs(&ReleaseSearchRequest {
+            artist: "Sam Smith".to_owned(),
+            album: "The Thrill Of It All".to_owned(),
+            track_count: Some(14),
+            prefer_original_edition: false,
+        })
+        .unwrap();
+        println!("search took {:?}", started.elapsed());
+        for row in &rows {
+            println!("{} {} {:?}", row.id, row.artist, row.track_count);
+        }
+        assert!(!rows.is_empty());
+        assert!(
+            rows.iter()
+                .all(|row| row.artist == "Sam Smith" && row.track_count.is_some())
+        );
+        let detail = discogs_detail(&rows[0].id).unwrap();
+        assert_eq!(detail.album_artist.as_deref(), Some("Sam Smith"));
+        assert_eq!(detail.candidate.track_count, rows[0].track_count);
+    }
 
     #[test]
     fn discogs_positions_support_multidisc_and_plain_tracks() {

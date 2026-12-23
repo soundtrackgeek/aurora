@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.88.0] - 2026-12-23
+
+### Added
+
+- **Track counts for Discogs releases in the Album Auto-Tagger**: Discogs' search results contain no track count, so Aurora now looks up each release's tracklist (up to 10, in parallel) and shows the count with the same exact, extra or missing comparison as MusicBrainz. Release ranking uses it too: Discogs releases no longer always sort below MusicBrainz ones. Looked-up releases are kept in memory for an hour, so repeating a search or opening a release does not download them again. Aurora stays within Discogs' limit of 60 requests a minute; a release it could not look up shows "—".
+
+### Changed
+
+- **Discogs artist numbers are removed**: the number Discogs adds to tell artists with the same name apart, such as `Sam Smith (12)`, no longer appears in search results or in the album artist tag. It is removed from every artist in a joint credit.
+
 ## [0.87.1] - 2026-12-23
 
 ### Changed
