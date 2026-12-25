@@ -3500,9 +3500,9 @@ fn discogs_positions(positions: &[String]) -> Vec<DiscogsPosition> {
         .collect()
 }
 
-/// Whether Discogs describes the release as exactly one disc, record, tape or download.
-fn discogs_has_single_medium(release: &Value) -> bool {
-    let media = release
+/// How many discs, records, tapes or downloads Discogs lists for the release; 0 when unknown.
+fn discogs_media_count(release: &Value) -> u64 {
+    release
         .get("formats")
         .and_then(Value::as_array)
         .into_iter()
@@ -3514,23 +3514,48 @@ fn discogs_has_single_medium(release: &Value) -> bool {
             "File" => Some(1),
             _ => Some(number(format, "qty").unwrap_or(1)),
         })
-        .fold(0u64, u64::saturating_add);
-    media == 1
+        .fold(0u64, u64::saturating_add)
+}
+
+/// Rewrites positions such as "1.01"/"2.01", "CD-1"/"DVD-1" or "CD1-1"/"CD2-1" as "1-1"/"2-1".
+///
+/// "1.1" can also be a part of track 1, so the prefixes only count as discs when every position has
+/// one and there are exactly as many as the release has media. Discs are numbered in release order.
+fn discogs_labelled_positions(positions: &[String], media: u64) -> Option<Vec<String>> {
+    let mut labels = Vec::<&str>::new();
+    let rewritten = positions
+        .iter()
+        .map(|position| {
+            let (label, track) = position.trim().rsplit_once(['-', '.'])?;
+            let track = track.parse::<u32>().ok()?;
+            if label.is_empty() {
+                return None;
+            }
+            let disc = labels
+                .iter()
+                .position(|known| *known == label)
+                .unwrap_or_else(|| {
+                    labels.push(label);
+                    labels.len() - 1
+                });
+            Some(format!("{}-{track}", disc + 1))
+        })
+        .collect::<Option<Vec<_>>>()?;
+    (media > 1 && labels.len() as u64 == media).then_some(rewritten)
 }
 
 /// Positions for a release's playable rows. Plain numbering names no disc, but on a release with a
-/// single medium every track is on disc 1. With several media the discs stay unknown, because the
-/// quantity does not say which track is on which disc.
+/// single medium every track is on disc 1. With several media and no usable prefixes the discs stay
+/// unknown, because the quantity does not say which track is on which disc.
 fn discogs_release_positions(release: &Value, playable: &[&Value]) -> Vec<DiscogsPosition> {
-    let mut positions = discogs_positions(
-        &playable
-            .iter()
-            .map(|row| text(row, "position").unwrap_or_default())
-            .collect::<Vec<_>>(),
-    );
-    if positions.iter().all(|position| position.disc.is_none())
-        && discogs_has_single_medium(release)
-    {
+    let media = discogs_media_count(release);
+    let listed = playable
+        .iter()
+        .map(|row| text(row, "position").unwrap_or_default())
+        .collect::<Vec<_>>();
+    let labelled = discogs_labelled_positions(&listed, media);
+    let mut positions = discogs_positions(labelled.as_deref().unwrap_or(&listed));
+    if media == 1 && positions.iter().all(|position| position.disc.is_none()) {
         for position in &mut positions {
             position.disc = Some(1);
         }
@@ -3792,6 +3817,62 @@ mod tests {
             ),
         ] {
             assert_eq!(&discs(formats.clone(), &positions), expected, "{formats}");
+        }
+    }
+
+    #[test]
+    fn discogs_disc_prefixes_count_only_when_they_match_the_media() {
+        let rewrite = |values: &[&str], media| {
+            let values = values.iter().map(|v| v.to_string()).collect::<Vec<_>>();
+            discogs_labelled_positions(&values, media).map(|rows| rows.join(" "))
+        };
+        let split = Some("1-1 1-2 2-1".to_owned());
+        assert_eq!(rewrite(&["1.01", "1.02", "2.01"], 2), split);
+        assert_eq!(rewrite(&["CD-1", "CD-2", "DVD-1"], 2), split);
+        assert_eq!(rewrite(&["CD1-1", "CD1-2", "CD2-1"], 2), split);
+        // Parts of tracks 1 and 2 on one CD, and a box whose records are not labelled.
+        assert_eq!(rewrite(&["1.1", "1.2", "2.1"], 1), None);
+        assert_eq!(rewrite(&["1.1", "2.1", "3.1"], 2), None);
+        assert_eq!(rewrite(&["A1", "CD1-1", "CD2-1"], 3), None);
+    }
+
+    /// Run by hand with `DISCOGS_TOKEN`, or `DISCOGS` and `DISCOGS_SECRET`, set.
+    #[test]
+    #[ignore = "uses the live Discogs API"]
+    fn live_discogs_releases_have_the_expected_discs() {
+        for (id, discs) in [
+            ("11163475", Some(1)), // CD
+            ("841283", Some(1)),   // LP
+            ("11978964", Some(1)), // Cassette
+            ("4590173", Some(1)),  // Download, quantity 13
+            ("1641988", Some(2)),  // 2CD, 1-01
+            ("2732486", Some(2)),  // 2CD, 1.01
+            ("31725995", Some(2)), // 2CD, numbering restarts
+            ("9592826", Some(2)),  // CD-1, DVD-1
+            ("7475186", None),     // 2LP, sides A to D
+            ("1158751", None),     // 2LP + 2CD box
+        ] {
+            let detail = discogs_detail(id).unwrap();
+            println!(
+                "{id} {} / {:?} / {:?}",
+                detail.candidate.title,
+                detail.disc_total,
+                detail
+                    .tracks
+                    .iter()
+                    .map(|track| (track.disc_number, track.track_number))
+                    .collect::<Vec<_>>()
+            );
+            assert_eq!(detail.disc_total, discs, "{id}");
+            if discs.is_some() {
+                assert!(
+                    detail
+                        .tracks
+                        .iter()
+                        .all(|track| track.disc_number.is_some()),
+                    "{id}"
+                );
+            }
         }
     }
 

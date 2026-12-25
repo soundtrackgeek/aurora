@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.88.4] - 2026-12-25
+
+### Fixed
+
+- **More multi-disc Discogs releases get disc numbers in the Album Auto-Tagger**: track positions such as `1.01`/`2.01`, `CD1-1`/`CD2-1` and `CD-1`/`DVD-1` now set Disc Number, Disc Total and each disc's track count. They are read as discs only when every track has such a prefix and the number of prefixes matches the number of discs Discogs lists.
+
 ## [0.88.3] - 2026-12-25
 
 ### Fixed
