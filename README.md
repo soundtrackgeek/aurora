@@ -6,6 +6,8 @@ Aurora **0.86.1** aligns `sort:score..` / `sort:fscore..` with `sort:rank..` / `
 
 ## Faster album tag saves and quieter background scans
 
+Aurora **0.88.3** fills **Disc total** and **Disc # override** for single-disc Discogs releases in the Album Auto-Tagger (disc 1 of 1), as it does for MusicBrainz. Renamed tracks then start with `1-01`. The fields stay blank when a multi-disc Discogs release does not show which tracks are on which disc.
+
 Aurora **0.88.2** is released for Windows only. Releases no longer wait for a macOS build; see [macOS builds](#macos-builds-and-in-app-updates-0255).
 
 Aurora **0.88.1** also removes Discogs' number from record labels, so `Columbia (2)` is shown and tagged as `Columbia`, and widens the Album Auto-Tagger's Tracks column so the exact, extra or missing comparison is readable.

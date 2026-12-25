@@ -3063,12 +3063,7 @@ fn discogs_detail(id: &str) -> Result<ReleaseCandidateDetail, String> {
         .map(|name| strip_discogs_numbering(&name))
         .unwrap_or_default();
     let playable = discogs_playable_rows(&value);
-    let positions = discogs_positions(
-        &playable
-            .iter()
-            .map(|row| text(row, "position").unwrap_or_default())
-            .collect::<Vec<_>>(),
-    );
+    let positions = discogs_release_positions(&value, &playable);
     let disc_total = positions.iter().filter_map(|position| position.disc).max();
     let tracks = playable
         .into_iter()
@@ -3505,6 +3500,44 @@ fn discogs_positions(positions: &[String]) -> Vec<DiscogsPosition> {
         .collect()
 }
 
+/// Whether Discogs describes the release as exactly one disc, record, tape or download.
+fn discogs_has_single_medium(release: &Value) -> bool {
+    let media = release
+        .get("formats")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|format| match text(format, "name")?.as_str() {
+            // Packaging and notes about the whole release, not media of their own.
+            "Box Set" | "All Media" => None,
+            // A download's quantity can count its files.
+            "File" => Some(1),
+            _ => Some(number(format, "qty").unwrap_or(1)),
+        })
+        .fold(0u64, u64::saturating_add);
+    media == 1
+}
+
+/// Positions for a release's playable rows. Plain numbering names no disc, but on a release with a
+/// single medium every track is on disc 1. With several media the discs stay unknown, because the
+/// quantity does not say which track is on which disc.
+fn discogs_release_positions(release: &Value, playable: &[&Value]) -> Vec<DiscogsPosition> {
+    let mut positions = discogs_positions(
+        &playable
+            .iter()
+            .map(|row| text(row, "position").unwrap_or_default())
+            .collect::<Vec<_>>(),
+    );
+    if positions.iter().all(|position| position.disc.is_none())
+        && discogs_has_single_medium(release)
+    {
+        for position in &mut positions {
+            position.disc = Some(1);
+        }
+    }
+    positions
+}
+
 fn normalize_discogs_track_number(position: Option<u32>, index: usize, total: u32) -> u32 {
     position
         .filter(|position| (1..=total).contains(position))
@@ -3699,6 +3732,67 @@ mod tests {
             positions(&["1-1", "1-2", "2-1"]),
             vec![(Some(1), 1, 2), (Some(1), 2, 2), (Some(2), 1, 1)]
         );
+    }
+
+    #[test]
+    fn discogs_releases_with_one_medium_are_disc_one() {
+        let discs = |formats: Value, positions: &[&str]| {
+            let release = serde_json::json!({
+                "formats": formats,
+                "tracklist": positions
+                    .iter()
+                    .map(|position| serde_json::json!({"type_": "track", "position": position}))
+                    .collect::<Vec<_>>(),
+            });
+            discogs_release_positions(&release, &discogs_playable_rows(&release))
+                .into_iter()
+                .map(|position| position.disc)
+                .collect::<Vec<_>>()
+        };
+        let one = vec![Some(1), Some(1)];
+        let unknown = vec![None, None];
+        for (formats, positions, expected) in [
+            (
+                serde_json::json!([{"name": "CD", "qty": "1"}]),
+                ["1", "2"],
+                &one,
+            ),
+            (
+                serde_json::json!([{"name": "Vinyl", "qty": "1"}]),
+                ["A1", "B1"],
+                &one,
+            ),
+            (
+                serde_json::json!([{"name": "File", "qty": "14"}]),
+                ["1", "2"],
+                &one,
+            ),
+            (
+                serde_json::json!([{"name": "CD", "qty": "1"}, {"name": "All Media", "qty": "1"}]),
+                ["1", "2"],
+                &one,
+            ),
+            // The quantity does not say where a double LP's records or a CD + DVD's discs split.
+            (
+                serde_json::json!([{"name": "Vinyl", "qty": "2"}]),
+                ["A1", "C1"],
+                &unknown,
+            ),
+            (
+                serde_json::json!([{"name": "CD", "qty": "1"}, {"name": "DVD", "qty": "1"}]),
+                ["1", "2"],
+                &unknown,
+            ),
+            (serde_json::json!([]), ["1", "2"], &unknown),
+            // Positions that name or imply their disc win over the quantity.
+            (
+                serde_json::json!([{"name": "CD", "qty": "1"}]),
+                ["1-1", "2-1"],
+                &vec![Some(1), Some(2)],
+            ),
+        ] {
+            assert_eq!(&discs(formats.clone(), &positions), expected, "{formats}");
+        }
     }
 
     #[test]

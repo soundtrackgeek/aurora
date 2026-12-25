@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.88.3] - 2026-12-25
+
+### Fixed
+
+- **Disc total and Disc # for Discogs releases in the Album Auto-Tagger**: both fields stayed blank unless the Discogs track positions named a disc. A release that Discogs lists as a single CD, record, tape or download is now filled in as disc 1 of 1, as with MusicBrainz, so renamed tracks also start with `1-01`. Releases with several discs whose track positions do not show where each disc starts, such as a double LP with sides A to D, still leave the fields blank.
+
 ## [0.88.2] - 2026-12-23
 
 ### Changed
