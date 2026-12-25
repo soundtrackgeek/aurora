@@ -47,6 +47,7 @@ export interface AlbumArtworkEditor {
 }
 
 interface ManualTagEditorProps {
+  trackTotals?: readonly (number | null)[];
   kind: "track" | "album";
   label: string;
   loadSnapshot: () => Promise<TagEditorSnapshot>;
@@ -266,7 +267,7 @@ function ArtworkField({
   );
 }
 
-export function ManualTagEditor({ kind, label, loadSnapshot, onSnapshotLoaded, saveSnapshot, artwork, folderRename = false }: ManualTagEditorProps) {
+export function ManualTagEditor({ kind, label, trackTotals, loadSnapshot, onSnapshotLoaded, saveSnapshot, artwork, folderRename = false }: ManualTagEditorProps) {
   const [snapshot, setSnapshot] = useState<TagEditorSnapshot | null>(null);
   const [autoRename, setAutoRename] = useState(readAutoRenamePreference);
   const [draft, setDraft] = useState<DraftText>(emptyDraft);
@@ -276,6 +277,19 @@ export function ManualTagEditor({ kind, label, loadSnapshot, onSnapshotLoaded, s
   const [genreSuggestions, setGenreSuggestions] = useState<string[]>([]);
   const [artworkDraft, setArtworkDraft] = useState<SelectedArtwork | null>(null);
   const [savedArtworkUrl, setSavedArtworkUrl] = useState<string | null>(null);
+  // Inbox can update totals while this editor is open. Keep unrelated drafts intact.
+  const totalsKey = trackTotals?.join(",");
+  const [lastTotalsKey, setLastTotalsKey] = useState(totalsKey);
+  if (lastTotalsKey !== totalsKey) {
+    setLastTotalsKey(totalsKey);
+    if (snapshot && trackTotals && snapshot.tracks.length === trackTotals.length) {
+      const next = { ...snapshot, tracks: snapshot.tracks.map((track, index) => ({
+        ...track, values: { ...track.values, trackTotal: trackTotals[index] },
+      })) };
+      setSnapshot(next);
+      if (!selectedFields.has("trackTotal")) setDraft({ ...draft, trackTotal: draftForSnapshot(next).trackTotal });
+    }
+  }
   const requestRef = useRef(0);
   const dirtyRef = useRef(false);
   const workingRef = useRef(true);

@@ -358,6 +358,8 @@ impl InboxTagApplyResult {
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct InboxTrackTotalsRequest {
+    #[serde(default)]
+    replace_existing: bool,
     album_paths: Vec<String>,
 }
 
@@ -1018,7 +1020,13 @@ pub(crate) fn fill_track_totals(
             if !seen.insert(path_key(&album)) {
                 return Ok(None);
             }
-            fill_album_track_totals(&album, monitored_roots, recovery_root).map(Some)
+            fill_album_track_totals(
+                &album,
+                monitored_roots,
+                recovery_root,
+                request.replace_existing,
+            )
+            .map(Some)
         })();
         match changed {
             Ok(Some(0)) => result.unchanged_albums += 1,
@@ -1040,6 +1048,7 @@ fn fill_album_track_totals(
     album: &Path,
     monitored_roots: &[PathBuf],
     recovery_root: &Path,
+    replace_existing: bool,
 ) -> Result<usize, String> {
     // Count current files, including tracks whose totals are already filled.
     let mut tracks = Vec::new();
@@ -1067,10 +1076,11 @@ fn fill_album_track_totals(
     if tracks.is_empty() {
         return Err("The Inbox album contains no MP3 files.".to_owned());
     }
-    if tracks
-        .iter()
-        .all(|(_, values)| values.track_total.is_some())
-    {
+    let needs_update = |values: &EditableTagValues| {
+        values.track_total.is_none()
+            || (replace_existing && values.track_total != Some(counts[&values.disc_number]))
+    };
+    if !tracks.iter().any(|(_, values)| needs_update(values)) {
         return Ok(0);
     }
     if counts.len() > 1 && counts.contains_key(&None) {
@@ -1078,10 +1088,23 @@ fn fill_album_track_totals(
             "Fill the missing disc numbers before filling track totals for this album.".to_owned(),
         );
     }
+    if replace_existing {
+        let mut numbers = HashSet::new();
+        for (_, values) in &tracks {
+            let disc = values.disc_number;
+            if !matches!(values.track_number, Some(n) if n > 0 && n <= counts[&disc] && numbers.insert((disc, n)))
+            {
+                return Err(
+                    "Check for missing or duplicate track numbers before replacing totals."
+                        .to_owned(),
+                );
+            }
+        }
+    }
     let patches = tracks
         .into_iter()
         .filter_map(|(path, mut values)| {
-            if values.track_total.is_some() {
+            if !needs_update(&values) {
                 return None;
             }
             values.track_total = Some(counts[&values.disc_number]);
@@ -4855,6 +4878,7 @@ mod tests {
         paths.push(paths[0].clone());
         let result = fill_track_totals(
             InboxTrackTotalsRequest {
+                replace_existing: false,
                 album_paths: paths.clone(),
             },
             std::slice::from_ref(&monitored),
@@ -4879,13 +4903,62 @@ mod tests {
             }
         }
         let again = fill_track_totals(
-            InboxTrackTotalsRequest { album_paths: paths },
+            InboxTrackTotalsRequest {
+                album_paths: paths,
+                replace_existing: false,
+            },
             &[monitored],
             &root.path().join("recovery"),
         )
         .unwrap();
         assert_eq!(again.changed_tracks, 0);
         assert_eq!(again.unchanged_albums, 51);
+    }
+
+    #[test]
+    fn replace_release_total_per_disc_only_after_confirmation() {
+        let root = tempfile::tempdir().unwrap();
+        let album = root.path().join("Release");
+        fs::create_dir(&album).unwrap();
+        for (disc, count) in [(1, 2), (2, 3)] {
+            for number in 1..=count {
+                let path = album.join(format!("{disc}-{number}.mp3"));
+                write_artwork_fixture(&path, number, Some(7));
+                let mut tag = Tag::read_from_path(&path).unwrap();
+                tag.set_disc(disc);
+                tag.set_total_tracks(5);
+                tag.write_to_path(&path, Version::Id3v24).unwrap();
+            }
+        }
+        let fill = |replace_existing| {
+            fill_track_totals(
+                InboxTrackTotalsRequest {
+                    album_paths: vec![path_text(&album).unwrap()],
+                    replace_existing,
+                },
+                &[root.path().canonicalize().unwrap()],
+                &root.path().join("recovery"),
+            )
+            .unwrap()
+        };
+        assert_eq!(fill(false).unchanged_albums, 1);
+        fs::rename(album.join("1-1.mp3"), root.path().join("held.mp3")).unwrap();
+        assert_eq!(fill(true).failures.len(), 1);
+        assert_eq!(
+            Tag::read_from_path(album.join("2-1.mp3"))
+                .unwrap()
+                .total_tracks(),
+            Some(5)
+        );
+        fs::rename(root.path().join("held.mp3"), album.join("1-1.mp3")).unwrap();
+        assert_eq!(fill(true).changed_tracks, 5);
+        for track in scan_album(&album).unwrap().tracks {
+            assert_eq!(
+                track.track_total,
+                Some(if track.disc_number == Some(1) { 2 } else { 3 })
+            );
+        }
+        assert_eq!(fill(true).unchanged_albums, 1);
     }
 
     #[test]
@@ -4915,6 +4988,7 @@ mod tests {
         );
         let result = fill_track_totals(
             InboxTrackTotalsRequest {
+                replace_existing: false,
                 album_paths: vec![path_text(&album).unwrap()],
             },
             &[root.path().canonicalize().unwrap()],
@@ -4976,7 +5050,10 @@ mod tests {
         originals.push((outside_track.clone(), fs::read(&outside_track).unwrap()));
         paths.push(path_text(outside.path()).unwrap());
         let result = fill_track_totals(
-            InboxTrackTotalsRequest { album_paths: paths },
+            InboxTrackTotalsRequest {
+                album_paths: paths,
+                replace_existing: false,
+            },
             &[root.path().canonicalize().unwrap()],
             &root.path().join("recovery"),
         )

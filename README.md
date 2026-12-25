@@ -1,6 +1,6 @@
 # Aurora
 
-Current version: **0.88.5**
+Current version: **0.88.6**
 
 ## Sort by Album Score and aligned artist identities
 
@@ -403,8 +403,10 @@ are reported without automatic replay.
 Aurora 0.36.2 adds **Fill track totals** to Inbox's toolbar and Readiness panel.
 Ctrl-click or Shift-click to select any number of albums, including 50 or more,
 then fill their missing totals in one step. Each album uses its current local
-MP3 count, with a separate count for each numbered disc. Existing totals are
-kept, track checkboxes do not limit the count, and a fresh scan updates readiness
+MP3 count, with a separate count for each numbered disc. As of 0.88.6, if existing
+totals differ, review the old and new counts and choose **Update totals** only
+when the local discs are complete. Mixed selections also offer **Fill missing only**.
+Track checkboxes do not limit the count. A fresh scan updates readiness
 without changing your selection. Other readiness issues still need attention.
 
 Aurora 0.36.0, with Music Library **0.187.0 or newer**, sends registered plays

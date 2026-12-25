@@ -51,6 +51,20 @@ import "./Inbox.css";
 
 type LoadState = "loading" | "ready" | "error";
 
+function trackTotalCorrections(album: InboxAlbum) {
+  const discs = new Map<number | null, number[]>();
+  for (const track of album.tracks) {
+    const totals = discs.get(track.discNumber) ?? [];
+    totals.push(track.trackTotal ?? 0);
+    discs.set(track.discNumber, totals);
+  }
+  return [...discs].flatMap(([disc, totals]) => {
+    const old = [...new Set(totals.filter((total) => total && total !== totals.length))];
+    if (!old.length) return [];
+    return [`${album.album ?? album.folderName}${disc === null ? "" : ` · Disc ${disc}`}: ${old.join(", ")} → ${totals.length}`];
+  });
+}
+
 interface InboxProps {
   onOpenMetadataSettings: () => void;
   onCatalogChanged: () => boolean | void | Promise<boolean | void>;
@@ -102,6 +116,7 @@ export function Inbox({ onOpenMetadataSettings, onCatalogChanged }: InboxProps) 
   const [moveRefreshing, setMoveRefreshing] = useState(false);
   const [replacementConfirmed, setReplacementConfirmed] = useState(false);
   const [renameBusy, setRenameBusy] = useState(false);
+  const [confirmTotals, setConfirmTotals] = useState(false);
   const [trackTotalsBusy, setTrackTotalsBusy] = useState(false);
   const [coverBusy, setCoverBusy] = useState(false);
   const { progress: conversion, outcome: conversionOutcome, failedAlbums: conversionFailures } = useInboxConversion();
@@ -167,7 +182,9 @@ export function Inbox({ onOpenMetadataSettings, onCatalogChanged }: InboxProps) 
   const selectedLosslessAlbums = selectedAlbums.filter((album) => album.losslessTrackCount > 0);
   const selectedLosslessTrackCount = selectedLosslessAlbums.reduce((total, album) => total + album.losslessTrackCount, 0);
   const selectedAlbumsMissingTotals = selectedAlbums.filter((album) => album.tracks.some((track) => track.trackTotal === null));
-  const trackTotalsDisabled = !selectedAlbumsMissingTotals.length || selectedAlbumsHaveLossless || trackTotalsBusy || renameBusy || convertBusy || coverBusy || moveBusy || taggerOpen || Boolean(intakeScope);
+  const corrections = useMemo(() => selectedAlbums.flatMap(trackTotalCorrections), [selectedAlbums]);
+  const needsTotals = Boolean(selectedAlbumsMissingTotals.length || corrections.length);
+  const trackTotalsDisabled = !needsTotals || selectedAlbumsHaveLossless || trackTotalsBusy || renameBusy || convertBusy || coverBusy || moveBusy || taggerOpen || Boolean(intakeScope);
 
   function selectFolder(folder: string | null) {
     const folderAlbums = snapshot?.albums.filter((album) => !folder || albumInFolder(album, folder)) ?? [];
@@ -266,17 +283,24 @@ export function Inbox({ onOpenMetadataSettings, onCatalogChanged }: InboxProps) 
     }
   }, [notify, refresh]);
 
-  async function fillSelectedTrackTotals() {
+  function requestTrackTotals() {
+    if (corrections.length) setConfirmTotals(true);
+    else void fillSelectedTrackTotals();
+  }
+
+  async function fillSelectedTrackTotals(replaceExisting = false) {
+    setConfirmTotals(false);
     if (trackTotalsDisabled) return;
     const targets = [...selectedAlbums];
     setTrackTotalsBusy(true);
     setMovePreview(null);
     setReplacementConfirmed(false);
     try {
-      const result = await fillInboxTrackTotals(targets.map((album) => album.path));
+      const paths = targets.map((album) => album.path);
+      const result = replaceExisting ? await fillInboxTrackTotals(paths, true) : await fillInboxTrackTotals(paths);
       await refresh();
       if (result.changedTracks) {
-        notify(`Filled missing track totals in ${result.changedTracks} ${result.changedTracks === 1 ? "track" : "tracks"} across ${result.changedAlbums} ${result.changedAlbums === 1 ? "album" : "albums"}.`);
+        notify(`${replaceExisting ? "Updated" : "Filled missing"} track totals in ${result.changedTracks} ${result.changedTracks === 1 ? "track" : "tracks"} across ${result.changedAlbums} ${result.changedAlbums === 1 ? "album" : "albums"}.`);
       } else if (!result.failures.length) {
         notify("All selected albums already have track totals.");
       }
@@ -294,7 +318,7 @@ export function Inbox({ onOpenMetadataSettings, onCatalogChanged }: InboxProps) 
 
   useEffect(() => {
     function handleInboxShortcut(event: KeyboardEvent) {
-      if (trackTotalsBusy) return;
+      if (trackTotalsBusy || confirmTotals) return;
       if (event.ctrlKey && event.key.toLocaleLowerCase() === "t" && taggableAlbums.length && !taggableHaveLossless && taggableTrackCount && !taggerOpen) {
         event.preventDefault();
         setTaggerAlbums(taggableAlbums);
@@ -305,7 +329,7 @@ export function Inbox({ onOpenMetadataSettings, onCatalogChanged }: InboxProps) 
     }
     window.addEventListener("keydown", handleInboxShortcut);
     return () => window.removeEventListener("keydown", handleInboxShortcut);
-  }, [renameBusy, renameSelectedAlbums, selectedAlbums, selectedAlbumsHaveLossless, taggableAlbums, taggableHaveLossless, taggableTrackCount, taggerOpen, trackTotalsBusy]);
+  }, [confirmTotals, renameBusy, renameSelectedAlbums, selectedAlbums, selectedAlbumsHaveLossless, taggableAlbums, taggableHaveLossless, taggableTrackCount, taggerOpen, trackTotalsBusy]);
 
   async function addFolder() {
     try {
@@ -446,7 +470,7 @@ export function Inbox({ onOpenMetadataSettings, onCatalogChanged }: InboxProps) 
         <div><h1>Inbox</h1><p>Review and tag new music before adding it to your library.</p></div>
         <div>
           <button type="button" onClick={() => void refresh()} disabled={loadState === "loading"}><RefreshCw className={loadState === "loading" ? "is-spinning" : ""} /> Rescan</button>
-          <button type="button" disabled={trackTotalsDisabled} title="Fill missing track totals from all local MP3s in each selected album, counted separately per numbered disc. Existing totals are kept." onClick={() => void fillSelectedTrackTotals()}>{trackTotalsBusy ? <LoaderCircle className="is-spinning" /> : <Check />} {trackTotalsBusy ? "Filling track totals…" : `Fill track totals${selectedAlbums.length > 1 ? ` (${selectedAlbums.length})` : ""}`}</button>
+          <button type="button" disabled={trackTotalsDisabled} title="Count local MP3s per disc. Review mismatched totals before replacing them." onClick={requestTrackTotals}>{trackTotalsBusy ? <LoaderCircle className="is-spinning" /> : <Check />} {trackTotalsBusy ? "Filling track totals…" : `Fill track totals${selectedAlbums.length > 1 ? ` (${selectedAlbums.length})` : ""}`}</button>
           <button type="button" disabled={!selectedAlbums.length || renameBusy || convertBusy || coverBusy || moveBusy || trackTotalsBusy} title="Move only selected albums to the library. Ctrl-click to toggle albums; Shift-click to select a range." onClick={openSelectedAlbumsIntake}><FolderInput /> Move selected{selectedAlbums.length ? ` (${selectedAlbums.length})` : ""}</button>
           <button type="button" disabled={!selectedAlbums.length || selectedAlbumsHaveLossless || renameBusy || trackTotalsBusy} onClick={() => void renameSelectedAlbums(selectedAlbums)}>{renameBusy ? <LoaderCircle className="is-spinning" /> : <FilePenLine />} Rename{selectedAlbums.length > 1 ? ` ${selectedAlbums.length} albums` : ""} <kbd>Ctrl R</kbd></button>
           <button type="button" className="button button--primary" disabled={!taggableAlbums.length || taggableHaveLossless || !taggableTrackCount || renameBusy || trackTotalsBusy} title={taggableAlbums.length > 1 ? "Auto-tag the selected albums (for example CD1 and CD2) as one release." : undefined} onClick={() => setTaggerAlbums(taggableAlbums)}><Tags /> Auto-tag {taggableAlbums.length > 1 ? `${taggableAlbums.length} discs` : selectedAlbum && selectedTracks.length !== selectedAlbum.trackCount ? `${selectedTracks.length} tracks` : ""} <kbd>Ctrl T</kbd></button>
@@ -528,7 +552,7 @@ export function Inbox({ onOpenMetadataSettings, onCatalogChanged }: InboxProps) 
           </div> : selectedAlbum ? <>
             <header><InboxArtwork album={selectedAlbum} size={128} decorative={false} /><div><h2>{selectedAlbum.album ?? selectedAlbum.folderName}</h2><p>{selectedAlbum.artist ?? "Unknown artist"}</p></div></header>
             <dl><div><dt>Status</dt><dd className={selectedAlbum.readiness.ready ? "is-ready" : "has-issues"}>{selectedAlbum.readiness.ready ? "Ready" : "Needs attention"}</dd></div><div><dt>Folder</dt><dd title={selectedAlbum.path}>{selectedAlbum.path}</dd></div><div><dt>Tracks</dt><dd>{selectedAlbum.trackCount}</dd></div><div><dt>Format</dt><dd>{selectedAlbum.formats?.length ? selectedAlbum.formats.join(" · ") : "Unknown"}</dd></div><div><dt>Bitrate</dt><dd>{selectedAlbum.avgBitrateKbps ? `${selectedAlbum.avgBitrateKbps} kbps average` : "Unknown"}</dd></div><div><dt>Audio</dt><dd>{formatInboxSize(selectedAlbum.totalSizeBytes ?? 0)} · {formatDuration(Math.round((selectedAlbum.durationMs ?? 0) / 1000))}</dd></div><div><dt>Artwork</dt><dd className={selectedAlbum.artworkReady ? "is-ready" : "has-issues"}>{selectedAlbum.artworkTrackCount} / {selectedAlbum.trackCount} embedded</dd></div><div><dt>Genre</dt><dd>{selectedAlbum.genre ?? "Missing"}</dd></div><div><dt>Publisher</dt><dd>{selectedAlbum.publisher ?? "Missing"}</dd></div></dl>
-            <section><h3>Readiness</h3>{selectedAlbum.readiness.ready ? <p className="inbox-check"><CheckCircle2 /> Tags and embedded artwork are ready for intake.</p> : <ul>{selectedAlbum.readiness.issues.map((issue) => <li key={issue}><AlertTriangle />{issue}</li>)}</ul>}{selectedAlbumsMissingTotals.length > 0 ? <button type="button" className="inbox-autotag" disabled={trackTotalsDisabled} onClick={() => void fillSelectedTrackTotals()}>{trackTotalsBusy ? <LoaderCircle className="is-spinning" /> : <Check />}<span><strong>Fill missing track totals</strong><small>{selectedAlbums.length > 1 ? `Use each album's local tracks across ${selectedAlbums.length} selected albums` : "Use this album's local tracks"} · per numbered disc</small></span></button> : null}</section>
+            <section><h3>Readiness</h3>{selectedAlbum.readiness.ready ? <p className="inbox-check"><CheckCircle2 /> Tags and embedded artwork are ready for intake.</p> : <ul>{selectedAlbum.readiness.issues.map((issue) => <li key={issue}><AlertTriangle />{issue}</li>)}</ul>}{needsTotals ? <button type="button" className="inbox-autotag" disabled={trackTotalsDisabled} onClick={requestTrackTotals}>{trackTotalsBusy ? <LoaderCircle className="is-spinning" /> : <Check />}<span><strong>{corrections.length ? "Review track totals" : "Fill missing track totals"}</strong><small>{selectedAlbums.length > 1 ? `Use each album's local tracks across ${selectedAlbums.length} selected albums` : "Use this album's local tracks"} · per numbered disc</small></span></button> : null}</section>
             {selectedLosslessAlbums.length ? <button type="button" className="inbox-autotag inbox-convert" disabled={convertBusy || trackTotalsBusy} onClick={() => void startInboxConversion(selectedLosslessAlbums)}>{convertBusy ? <LoaderCircle className="is-spinning" /> : <AudioLines />}<span><strong>{selectedLosslessAlbums.length > 1 ? `Convert ${selectedLosslessAlbums.length} albums to 320 kbps MP3` : "Convert to 320 kbps MP3"}</strong><small>Convert {selectedLosslessTrackCount} FLAC/APE {selectedLosslessTrackCount === 1 ? "track" : "tracks"} here, verify each MP3, then delete each source</small></span></button> : null}
             {!selectedAlbumHasLossless && !selectedAlbum.artworkReady ? <button type="button" className="inbox-autotag inbox-artwork" disabled={coverBusy || trackTotalsBusy} onClick={() => void repairAlbumCover()}>{coverBusy ? <LoaderCircle className="is-spinning" /> : <ImagePlus />}<span><strong>{selectedAlbum.artworkPresent ? "Embed cover in all tracks" : "Choose album cover"}</strong><small>{selectedAlbum.artworkPresent ? `Use the displayed cover for all ${selectedAlbum.trackCount} MP3s` : "Select a JPG, PNG, GIF, BMP, or WebP image"}</small></span></button> : null}
             {!selectedAlbumHasLossless ? <>
@@ -547,6 +571,22 @@ export function Inbox({ onOpenMetadataSettings, onCatalogChanged }: InboxProps) 
       </div>
 
       {taggerOpen ? <AlbumAutoTagger albums={taggerAlbums} tracks={taggerTracks} discogsConfigured={snapshot.settings.discogsConfigured} onOpenSettings={onOpenMetadataSettings} onClose={() => setTaggerAlbums([])} onApplied={async (message, path) => { notify(message); const focusId = taggerAlbums[0].id; setTaggerAlbums([]); await refresh(false, { id: focusId, path }); }} /> : null}
+      {confirmTotals && <div className="modal-backdrop" role="presentation">
+        <dialog open className="inbox-extra-confirmation" role="alertdialog" aria-modal="true" aria-labelledby="totals-title"
+          onKeyDown={(event) => { if (event.key === "Escape") setConfirmTotals(false); }}>
+          <span className="inbox-extra-confirmation__icon"><AlertTriangle /></span>
+          <div>
+            <h3 id="totals-title">Replace track totals with local counts?</h3>
+            <p>Check that every track is present. A lower total can hide missing tracks at the end of a disc.</p>
+            <ul>{corrections.map((change, index) => <li key={index}>{change}</li>)}</ul>
+          </div>
+          <div className="inbox-extra-confirmation__actions">
+            <button type="button" autoFocus onClick={() => setConfirmTotals(false)}>Cancel</button>
+            {selectedAlbumsMissingTotals.length > 0 && <button type="button" disabled={trackTotalsDisabled} onClick={() => void fillSelectedTrackTotals()}>Fill missing only</button>}
+            <button type="button" className="is-destructive" disabled={trackTotalsDisabled} onClick={() => void fillSelectedTrackTotals(true)}>Update totals</button>
+          </div>
+        </dialog>
+      </div>}
       {intakeScope ? <InboxLibraryIntakeDialog
         scopeLabel={intakeScope.label}
         targets={intakeScope.targets}

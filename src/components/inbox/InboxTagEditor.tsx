@@ -123,6 +123,7 @@ export function InboxTagEditor({ albums, tracks, onApplied }: InboxTagEditorProp
     key={`${albums.map((item) => item.path).join("\u0000")}|${tracks.map((item) => item.path).join("\u0000")}`}
     kind={singleTrack ? "track" : "album"}
     label={label}
+    trackTotals={tracks.map((track) => track.trackTotal)}
     loadSnapshot={loadSnapshot}
     saveSnapshot={saveSnapshot}
     artwork={artwork}

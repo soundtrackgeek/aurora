@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.88.6] - 2026-12-25
+
+### Fixed
+
+- Inbox **Fill track totals** can now correct release-wide totals on individual discs. Review the counts before replacing existing values. The open Tags panel refreshes after the change.
+
 ## [0.88.5] - 2026-12-25
 
 ### Added

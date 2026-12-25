@@ -367,10 +367,10 @@ export async function applyInboxTags(request: InboxTagApplyRequest): Promise<Inb
   return invoke<InboxTagApplyResult>("apply_inbox_tags", { request });
 }
 
-export async function fillInboxTrackTotals(albumPaths: string[]): Promise<InboxTrackTotalsResult> {
+export async function fillInboxTrackTotals(albumPaths: string[], replaceExisting = false): Promise<InboxTrackTotalsResult> {
   if (!isTauriRuntime()) {
     const selected = albumPaths.includes(previewAlbum.path);
-    const missing = selected ? previewTracks.filter((track) => track.trackTotal === null) : [];
+    const missing = selected ? previewTracks.filter((track) => track.trackTotal === null || (replaceExisting && track.trackTotal !== previewTracks.length)) : [];
     for (const track of missing) track.trackTotal = previewTracks.length;
     if (missing.length) {
       const issues = previewAlbum.readiness.issues.filter((issue) => issue !== "Track totals are incomplete");
@@ -379,7 +379,7 @@ export async function fillInboxTrackTotals(albumPaths: string[]): Promise<InboxT
     }
     return { changedTracks: missing.length, changedAlbums: missing.length ? 1 : 0, unchangedAlbums: selected && !missing.length ? 1 : 0, failures: [] };
   }
-  return invoke<InboxTrackTotalsResult>("fill_inbox_track_totals", { request: { albumPaths } });
+  return invoke<InboxTrackTotalsResult>("fill_inbox_track_totals", { request: { albumPaths, replaceExisting } });
 }
 
 export async function selectInboxCoverImage(startDirectory?: string): Promise<string | null> {

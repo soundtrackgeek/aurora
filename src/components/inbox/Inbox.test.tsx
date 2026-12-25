@@ -153,6 +153,33 @@ describe("Inbox", () => {
     expect(screen.getByRole("button", { name: "Preview move" })).toBeEnabled();
   });
 
+  it("reviews a release-wide total and refreshes the open Tags panel after correcting CD1", async () => {
+    const snapshot = await inboxAdapter.loadInboxSnapshot();
+    const first = snapshot.albums[0];
+    const tracks = Array.from({ length: 26 }, (_, index) => ({
+      ...first.tracks[0], path: `${first.path}/${index}.mp3`, trackNumber: index + 1, trackTotal: 142, discNumber: 1, discTotal: 6,
+    }));
+    const album = { ...first, album: "Brothers In Arms", tracks, trackCount: tracks.length };
+    const load = vi.spyOn(inboxAdapter, "loadInboxSnapshot").mockResolvedValue({ ...snapshot, albums: [album] });
+    const fill = vi.spyOn(inboxAdapter, "fillInboxTrackTotals").mockResolvedValue({ changedTracks: 26, changedAlbums: 1, unchangedAlbums: 0, failures: [] });
+    render(<Inbox onOpenMetadataSettings={vi.fn()} onCatalogChanged={vi.fn()} />);
+    fireEvent.click(await screen.findByRole("tab", { name: "Tags" }));
+    expect(await screen.findByDisplayValue("142")).toBeInTheDocument();
+    fireEvent.change(screen.getByRole("combobox", { name: "Genre" }), { target: { value: "Soundtrack" } });
+    const button = screen.getByRole("button", { name: "Fill track totals" });
+    fireEvent.click(button);
+    expect(screen.getByText("Brothers In Arms · Disc 1: 142 → 26")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(fill).not.toHaveBeenCalled();
+    fireEvent.click(button);
+    load.mockResolvedValue({ ...snapshot, albums: [{ ...album, tracks: tracks.map((track) => ({ ...track, trackTotal: 26 })) }] });
+    fireEvent.click(screen.getByRole("button", { name: "Update totals" }));
+    expect(fill).toHaveBeenCalledExactlyOnceWith([album.path], true);
+    expect(await screen.findByDisplayValue("26")).toBeInTheDocument();
+    expect(screen.getByRole("combobox", { name: "Genre" })).toHaveValue("Soundtrack");
+    expect(button).toBeDisabled();
+  });
+
   it("fills totals for 51 selected albums, rescans readiness, and keeps the latest selection", async () => {
     const snapshot = await inboxAdapter.loadInboxSnapshot();
     const first = snapshot.albums[0];

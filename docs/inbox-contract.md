@@ -43,8 +43,9 @@ Aurora 0.24.6 provides Inbox as a device-local preparation area. Its files are o
 **Fill track totals** in the toolbar and Readiness panel applies to every selected
 album, independently of track checkboxes. A native worker reads each album's
 current regular MP3 files, counts all tracks in each numbered disc (or the whole
-album when no discs are numbered), and fills only missing track totals. Existing
-totals are retained. Albums with lossless audio or partially missing disc numbers
+album when no discs are numbered), and fills missing track totals. Replacing
+mismatched totals requires explicit confirmation after reviewing per-disc counts.
+The worker rejects replacement if numbering is incomplete or duplicated. Albums with lossless audio or partially missing disc numbers
 report a failure before any tags change. Paths must remain inside monitored roots;
 duplicate album paths are processed once. The action uses the same verified,
 rollback-capable tag transaction below with only Track Total selected and no
