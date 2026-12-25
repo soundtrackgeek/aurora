@@ -1,6 +1,6 @@
 # Developer workflow
 
-- Every project change must increment Aurora's SemVer version. Use a patch bump unless the scope warrants a minor or major release; keep `package.json`, `package-lock.json`, `src-tauri/Cargo.toml`, the Aurora entry in `src-tauri/Cargo.lock`, `src-tauri/tauri.conf.json`, and any user-facing version label aligned, then run `npm run check:version`.
+- Every project change must increment Aurora's SemVer version. Use a patch bump unless the scope warrants a minor or major release; keep `package.json`, `package-lock.json`, `src-tauri/Cargo.toml`, the Aurora entry in `src-tauri/Cargo.lock`, `src-tauri/tauri.conf.json`, the "Current version" line in `README.md`, the latest `CHANGELOG.md` entry, and any user-facing version label aligned, then run `npm run check:version`.
 - Always update `README.md` and `CHANGELOG.md` whenever changes are made.
 - After running Rust or Tauri builds or tests, run `cargo clean` from `src-tauri` before finishing so build artifacts do not consume excessive disk space.
 - Keep CI toolchains pinned to explicit versions. Keep the Rust version in `rust-toolchain.toml` and `.github/workflows/ci.yml` aligned, upgrade it deliberately in a focused change, and run the same lint and test commands used by CI before pushing. Do not use a floating `stable` toolchain for release workflows.

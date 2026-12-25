@@ -1,5 +1,7 @@
 # Aurora
 
+Current version: **0.88.5**
+
 ## Sort by Album Score and aligned artist identities
 
 Aurora **0.86.1** aligns `sort:score..` / `sort:fscore..` with `sort:rank..` / `sort:afrank..` so `sort:score` and `sort:score..` put the highest Album Score first and `sort:..score` puts the lowest first (and the same for `sort:fscore` / `sort:fscore..` / `sort:..fscore` on 100%-rated albums only, putting albums still being rated and unrated albums last). This makes it easy to rank an artist's discography head-to-head across both solo releases and collaborations (for example `aartist:Hans Zimmer AND sort:fscore..`). Aurora **0.86.0** introduced `sort:score` / `sort:fscore` and fixed Songs and Artists result totals (`filtered_row_count`) when searching `arank:` / `afrank:` on split same-name artists. Aurora NG **0.35.1** matches the same `sort:score..` / `sort:fscore..` direction and `artist_identity_key` grouping. See `docs/search.md`.
@@ -1043,7 +1045,7 @@ Every successful push to `master` that changes the version runs the verification
 
 Before pushing a new version:
 
-1. Update every manifest, lockfile, and user-facing version label to the same version.
+1. Update every manifest, lockfile, and user-facing version label to the same version, including the "Current version" line at the top of this file.
 2. Move the relevant changelog notes from `Unreleased` into a dated version section.
 3. Run `npm run check:version` and the full verification commands above.
 4. Commit and push to `master`. CI verifies and publishes the release autonomously; no manual tag or post-push monitoring is required.

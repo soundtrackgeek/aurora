@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.88.5] - 2026-12-25
+
+### Added
+
+- Added a "Current version" line to the top of the README. `npm run check:version` now fails when that line or the latest CHANGELOG entry does not match the app version.
+
 ## [0.88.4] - 2026-12-25
 
 ### Fixed
