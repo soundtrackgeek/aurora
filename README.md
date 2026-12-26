@@ -1,6 +1,10 @@
 # Aurora
 
-Current version: **0.88.6**
+Current version: **0.88.7**
+
+## Album track order
+
+Aurora **0.88.7** treats a track without a disc number (empty or `0`) as disc 1 when ordering an album, so it keeps its place by track number in the album page, tag selection and playback queues, as in Aurora NG.
 
 ## Sort by Album Score and aligned artist identities
 

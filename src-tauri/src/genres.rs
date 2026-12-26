@@ -592,7 +592,7 @@ fn query_highlights(
           ON l.artist_key = lower(trim(t.album_artist_display))
          AND l.track_key = lower(trim(t.title))
         WHERE t.album_id = ?1
-        ORDER BY t.disc_number, t.track_number, t.id
+        ORDER BY COALESCE(NULLIF(t.disc_number, 0), 1), t.track_number, t.id
         LIMIT 12
         "#,
         [album_id],

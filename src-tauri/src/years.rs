@@ -435,7 +435,7 @@ fn query_year_queue(
                  chosen.publisher AS publisher, t.display_artist AS display_artist
           FROM tracks AS t
           JOIN chosen_albums AS chosen ON chosen.id = t.album_id
-          ORDER BY (t.love = 'L') DESC, rating_value DESC, t.album_id, t.disc_number, t.track_number, t.id
+          ORDER BY (t.love = 'L') DESC, rating_value DESC, t.album_id, COALESCE(NULLIF(t.disc_number, 0), 1), t.track_number, t.id
           LIMIT :queue_limit
         )
         SELECT p.id, p.title, p.album_artist_display, p.album, p.release_year,

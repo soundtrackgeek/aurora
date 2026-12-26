@@ -1884,7 +1884,7 @@ pub(crate) fn missing_album_tracks(
         .prepare_cached(
             "SELECT COALESCE(title, ''), COALESCE(file_path, ''), COALESCE(filename, '')
              FROM tracks WHERE album_id = ?1
-             ORDER BY disc_number, track_number, filename",
+             ORDER BY COALESCE(NULLIF(disc_number, 0), 1), track_number, filename",
         )
         .map_err(|error| format!("Could not prepare the missing-track lookup: {error}"))?;
     let rows = statement
@@ -1976,7 +1976,7 @@ fn album_detail_with_file_refresh(
         .map_err(|_| "Album is no longer available in the catalog.".to_owned())?;
     let mut statement = connection
         .prepare(&format!(
-            "SELECT {TRACK_COLUMNS} FROM tracks AS t LEFT JOIN lastfm_track_popularity AS l ON l.artist_key = lower(trim(t.album_artist_display)) AND l.track_key = lower(trim(t.title)) WHERE t.album_id = ? AND t.id NOT IN (SELECT track_id FROM temp.aurora_verified_files WHERE missing=1) ORDER BY COALESCE(t.disc_number, 0), COALESCE(t.track_number, 0), t.id LIMIT 101"
+            "SELECT {TRACK_COLUMNS} FROM tracks AS t LEFT JOIN lastfm_track_popularity AS l ON l.artist_key = lower(trim(t.album_artist_display)) AND l.track_key = lower(trim(t.title)) WHERE t.album_id = ? AND t.id NOT IN (SELECT track_id FROM temp.aurora_verified_files WHERE missing=1) ORDER BY COALESCE(NULLIF(t.disc_number, 0), 1), COALESCE(t.track_number, 0), t.id LIMIT 101"
         ))
         .map_err(|error| format!("Could not prepare the album tracks: {error}"))?;
     let mut tracks = statement
@@ -5610,6 +5610,30 @@ mod tests {
         assert_eq!(detail.tracks[0].title, "Sæglópur");
         assert_eq!(detail.album.total_tracks, 1);
         assert_eq!(detail.album.duration_seconds, 473);
+    }
+
+    #[test]
+    fn album_detail_orders_a_track_without_a_disc_number_as_disc_one() {
+        let connection = fixture();
+        connection
+            .execute("ALTER TABLE albums ADD COLUMN album_rating REAL", [])
+            .expect("rating detail fixture column");
+        for missing in ["NULL", "0"] {
+            connection
+                .execute(
+                    &format!("UPDATE tracks SET disc_number = {missing} WHERE id = 8"),
+                    [],
+                )
+                .expect("clear the second track's disc number");
+            let detail =
+                album_detail_from_connection(&connection, "a1", None).expect("album detail");
+            let numbers = detail
+                .tracks
+                .iter()
+                .map(|track| track.track_number)
+                .collect::<Vec<_>>();
+            assert_eq!(numbers, [Some(1), Some(2)], "disc number {missing}");
+        }
     }
 
     #[test]

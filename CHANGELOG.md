@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.88.7] - 2026-12-26
+
+### Fixed
+
+- A track without a disc number no longer jumps to the top of its album. Album pages, tag selections and playback queues now treat a missing or zero disc number as disc 1, as Aurora NG does.
+
 ## [0.88.6] - 2026-12-25
 
 ### Fixed

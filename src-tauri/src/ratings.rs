@@ -914,7 +914,7 @@ pub(crate) fn load_rating_collection(
           FROM tracks AS t
           LEFT JOIN albums AS a ON a.id = t.album_id
           WHERE {predicate}
-          ORDER BY (t.love = 'L') DESC, rating_value DESC, t.album_id, t.disc_number, t.track_number, t.id
+          ORDER BY (t.love = 'L') DESC, rating_value DESC, t.album_id, COALESCE(NULLIF(t.disc_number, 0), 1), t.track_number, t.id
           LIMIT :candidate_limit
         )
         SELECT p.id, p.title, p.album_artist_display, p.album, p.release_year,
@@ -980,7 +980,7 @@ pub(crate) fn load_rating_album_queue_from_connection(
           ON l.artist_key = lower(trim(t.album_artist_display))
          AND l.track_key = lower(trim(t.title))
         WHERE t.album_id = :album_id
-        ORDER BY t.disc_number, t.track_number, t.id
+        ORDER BY COALESCE(NULLIF(t.disc_number, 0), 1), t.track_number, t.id
         LIMIT 200
         "#
     );

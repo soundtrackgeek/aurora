@@ -3717,7 +3717,7 @@ fn album_tag_tracks_from_connection(
               ON l.artist_key = lower(trim(t.album_artist_display))
              AND l.track_key = lower(trim(t.title))
             WHERE t.album_id = ?1
-            ORDER BY COALESCE(t.disc_number, 0), COALESCE(t.track_number, 0), t.id
+            ORDER BY COALESCE(NULLIF(t.disc_number, 0), 1), COALESCE(t.track_number, 0), t.id
             LIMIT 501
             "#,
         )

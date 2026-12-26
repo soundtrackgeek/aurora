@@ -1271,7 +1271,7 @@ fn query_queue(
         ChartKind::Albums => {
             let mut statement = connection
                 .prepare_cached(&format!(
-                    "{} ORDER BY t.disc_number, t.track_number, t.id",
+                    "{} ORDER BY COALESCE(NULLIF(t.disc_number, 0), 1), t.track_number, t.id",
                     track_select_sql()
                         .replace("WHERE t.id = :track_id", "WHERE t.album_id = :album_id")
                 ))
