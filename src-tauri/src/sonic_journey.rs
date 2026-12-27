@@ -523,6 +523,24 @@ mod tests {
         );
     }
     #[test]
+    fn album_stop_orders_a_track_without_a_disc_number_as_disc_one() {
+        let (dir, c, mut request) = fixture();
+        // Tracks 1-3 of one album: disc 1, disc 0 (an empty `0/0` tag) and no disc.
+        c.execute_batch("ALTER TABLE tracks ADD COLUMN disc_number INTEGER; ALTER TABLE tracks ADD COLUMN track_number INTEGER; UPDATE tracks SET album_id='other',track_number=id; UPDATE tracks SET album_id='block',track_number=id-3 WHERE id BETWEEN 4 AND 6; UPDATE tracks SET disc_number=1 WHERE id=4; UPDATE tracks SET disc_number=0 WHERE id=5;").unwrap();
+        request.stop_keys = vec![
+            request.stop_keys[0].clone(),
+            request.stop_keys[1].clone(),
+            request.stop_keys[3].clone(),
+        ];
+        request.target_seconds = Some(1261);
+        request.album_stop_key = Some(request.stop_keys[1].clone());
+        let response = query(&c, true, &request, &Overrides::new()).unwrap();
+        assert_eq!(
+            response.timing.unwrap().album_track_keys,
+            [3, 4, 5].map(|i| track_key(&dir.path().to_string_lossy(), &format!("{i}.mp3")))
+        );
+    }
+    #[test]
     fn timed_journey_rejects_unknown_duration_and_incomplete_album() {
         let (_dir, c, mut request) = fixture();
         request.target_seconds = Some(900);

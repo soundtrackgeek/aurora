@@ -31,7 +31,7 @@ fn required(
             if stop.track.album_id.is_empty() {
                 return Err("This stop has no catalog album.".into());
             }
-            let mut q = c.prepare("SELECT file_path,filename FROM tracks WHERE album_id=?1 ORDER BY COALESCE(disc_number,1),COALESCE(track_number,2147483647),filename,id LIMIT 121").map_err(|e| e.to_string())?;
+            let mut q = c.prepare("SELECT file_path,filename FROM tracks WHERE album_id=?1 ORDER BY COALESCE(NULLIF(disc_number,0),1),COALESCE(track_number,2147483647),filename,id LIMIT 121").map_err(|e| e.to_string())?;
             let keys = q
                 .query_map([&stop.track.album_id], |r| {
                     Ok(track_key(&r.get::<_, String>(0)?, &r.get::<_, String>(1)?))

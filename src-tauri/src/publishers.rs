@@ -319,7 +319,7 @@ fn query_queue(
           WHERE lower(trim(t.publisher)) = lower(trim(:publisher))
           ORDER BY (t.love = 'L') DESC, rating_value DESC,
                    CASE WHEN t.release_year BETWEEN 1000 AND 2999 THEN t.release_year END DESC,
-                   t.album_id, t.disc_number, t.track_number, t.id
+                   t.album_id, COALESCE(NULLIF(t.disc_number, 0), 1), t.track_number, t.id
           LIMIT :queue_limit
         )
         SELECT p.id, p.title, p.album_artist_display, p.album, p.release_year,
@@ -414,6 +414,35 @@ mod tests {
         assert_eq!(overview.publishers.len(), 1);
         assert_eq!(overview.initial_detail.publisher.name, "Blue Note");
         assert_eq!(overview.initial_detail.albums[0].publisher, "Blue Note");
+    }
+
+    #[test]
+    fn queue_limit_counts_a_track_without_a_disc_number_as_disc_one() {
+        let connection = fixture();
+        connection
+            .execute_batch(
+                "INSERT INTO tracks VALUES
+                  (4,'Eleanor Rigby','The Beatles','Revolver',1966,1966,'Parlophone',100,NULL,'L',127,'Rock','a1','C:\\Music','04.mp3',1,0,2,'The Beatles'),
+                  (5,'Love You To','The Beatles','Revolver',1966,1966,'Parlophone',100,NULL,'L',181,'Rock','a1','C:\\Music','05.mp3',1,NULL,3,'The Beatles');",
+            )
+            .expect("tracks without a disc number");
+        // The disc order decides which tracks fit within the limit.
+        let titles = |limit| {
+            query_queue(
+                &connection,
+                PublisherQueueRequest {
+                    publisher: "Parlophone".to_owned(),
+                    limit,
+                },
+                None,
+            )
+            .expect("publisher queue")
+            .into_iter()
+            .map(|track| track.title)
+            .collect::<Vec<_>>()
+        };
+        assert_eq!(titles(2), ["Airbag", "Taxman"]);
+        assert_eq!(titles(3), ["Airbag", "Taxman", "Eleanor Rigby"]);
     }
 
     #[test]

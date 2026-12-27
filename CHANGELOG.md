@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.88.8] - 2026-12-27
+
+### Fixed
+
+- A whole-album stop in Sonic Journey now treats a zero disc number as disc 1, so the track keeps its place by track number. Publisher playback follows the same rule for missing and zero disc numbers when choosing which tracks fit in the queue.
+
 ## [0.88.7] - 2026-12-26
 
 ### Fixed
