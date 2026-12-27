@@ -314,12 +314,13 @@ fn query_queue(
                    WHEN '4.5' THEN 90 WHEN '5' THEN 100 WHEN '5.0' THEN 100 END) AS rating_value,
                  t.love, t.time_seconds, t.canonical_genre, t.album_id,
                  t.file_path, t.filename, t.import_run_id, t.year AS original_year,
-                 t.publisher AS publisher, t.display_artist AS display_artist
+                 t.publisher AS publisher, t.display_artist AS display_artist,
+                 COALESCE(NULLIF(t.disc_number, 0), 1) AS disc_order, t.track_number
           FROM tracks AS t
           WHERE lower(trim(t.publisher)) = lower(trim(:publisher))
           ORDER BY (t.love = 'L') DESC, rating_value DESC,
                    CASE WHEN t.release_year BETWEEN 1000 AND 2999 THEN t.release_year END DESC,
-                   t.album_id, COALESCE(NULLIF(t.disc_number, 0), 1), t.track_number, t.id
+                   t.album_id, disc_order, t.track_number, t.id
           LIMIT :queue_limit
         )
         SELECT p.id, p.title, p.album_artist_display, p.album, p.release_year,
@@ -330,7 +331,7 @@ fn query_queue(
         LEFT JOIN lastfm_track_popularity AS l
           ON l.artist_key = lower(trim(p.album_artist_display))
          AND l.track_key = lower(trim(p.title))
-        ORDER BY (p.love = 'L') DESC, p.rating_value DESC, p.release_year DESC, p.album_id, p.id
+        ORDER BY (p.love = 'L') DESC, p.rating_value DESC, p.release_year DESC, p.album_id, p.disc_order, p.track_number, p.id
         "#,
         named_params! {
             ":publisher": publisher,
@@ -443,6 +444,39 @@ mod tests {
         };
         assert_eq!(titles(2), ["Airbag", "Taxman"]);
         assert_eq!(titles(3), ["Airbag", "Taxman", "Eleanor Rigby"]);
+    }
+
+    #[test]
+    fn queue_plays_an_album_in_disc_and_track_order() {
+        let connection = fixture();
+        // Imported in reverse, so track IDs run against the album order.
+        connection
+            .execute_batch(
+                r#"
+                INSERT INTO tracks VALUES
+                  (11,'Disc two','Artist','Reversed',1990,1990,'Reverse',80,NULL,NULL,200,'Rock','r','C:\Music','11.mp3',1,2,1,'Artist'),
+                  (12,'Third','Artist','Reversed',1990,1990,'Reverse',80,NULL,NULL,200,'Rock','r','C:\Music','12.mp3',1,NULL,3,'Artist'),
+                  (13,'Second','Artist','Reversed',1990,1990,'Reverse',80,NULL,NULL,200,'Rock','r','C:\Music','13.mp3',1,0,2,'Artist'),
+                  (14,'First','Artist','Reversed',1990,1990,'Reverse',80,NULL,NULL,200,'Rock','r','C:\Music','14.mp3',1,1,1,'Artist');
+                "#,
+            )
+            .expect("reversed album");
+        let tracks = query_queue(
+            &connection,
+            PublisherQueueRequest {
+                publisher: "Reverse".to_owned(),
+                limit: 10,
+            },
+            None,
+        )
+        .expect("publisher queue");
+        assert_eq!(
+            tracks
+                .iter()
+                .map(|track| track.title.as_str())
+                .collect::<Vec<_>>(),
+            ["First", "Second", "Third", "Disc two"]
+        );
     }
 
     #[test]

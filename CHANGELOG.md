@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.88.9] - 2026-12-27
+
+### Fixed
+
+- Publisher, year and rating playback queues now play the tracks of an album in disc and track order. Tracks with the same love and rating status were played in the order they were imported. Loved and higher-rated tracks still come first.
+
 ## [0.88.8] - 2026-12-27
 
 ### Fixed

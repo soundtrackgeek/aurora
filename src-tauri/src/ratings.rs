@@ -888,10 +888,19 @@ pub(crate) fn load_rating_collection(
     request: RatingCollectionRequest,
     store: &StateStore,
 ) -> Result<Vec<TrackSummary>, String> {
-    let points = validate_rating_request(&request)?;
+    validate_rating_request(&request)?;
     let path = catalog::default_catalog_path()?;
     let connection = catalog::open_catalog(&path)?;
-    let deleted_track_keys = pending_deleted_rating_tracks(&connection, store)?
+    query_rating_collection(&connection, request, store)
+}
+
+fn query_rating_collection(
+    connection: &Connection,
+    request: RatingCollectionRequest,
+    store: &StateStore,
+) -> Result<Vec<TrackSummary>, String> {
+    let points = validate_rating_request(&request)?;
+    let deleted_track_keys = pending_deleted_rating_tracks(connection, store)?
         .into_iter()
         .map(|track| track.track_key)
         .collect::<HashSet<_>>();
@@ -910,11 +919,12 @@ pub(crate) fn load_rating_collection(
                  {TRACK_RATING_SQL} AS rating_value, t.love, t.time_seconds,
                  t.canonical_genre, t.album_id, t.file_path, t.filename, t.import_run_id,
                  t.year AS original_year, t.publisher AS publisher,
-                 t.display_artist AS display_artist
+                 t.display_artist AS display_artist,
+                 COALESCE(NULLIF(t.disc_number, 0), 1) AS disc_order, t.track_number
           FROM tracks AS t
           LEFT JOIN albums AS a ON a.id = t.album_id
           WHERE {predicate}
-          ORDER BY (t.love = 'L') DESC, rating_value DESC, t.album_id, COALESCE(NULLIF(t.disc_number, 0), 1), t.track_number, t.id
+          ORDER BY (t.love = 'L') DESC, rating_value DESC, t.album_id, disc_order, t.track_number, t.id
           LIMIT :candidate_limit
         )
         SELECT p.id, p.title, p.album_artist_display, p.album, p.release_year,
@@ -925,11 +935,11 @@ pub(crate) fn load_rating_collection(
         LEFT JOIN lastfm_track_popularity AS l
           ON l.artist_key = lower(trim(p.album_artist_display))
          AND l.track_key = lower(trim(p.title))
-        ORDER BY (p.love = 'L') DESC, p.rating_value DESC, p.album_id, p.id
+        ORDER BY (p.love = 'L') DESC, p.rating_value DESC, p.album_id, p.disc_order, p.track_number, p.id
         "#
     );
     let tracks = catalog::query_tracks(
-        &connection,
+        connection,
         &sql,
         named_params! {
             ":rating_points": points,
@@ -1053,6 +1063,42 @@ mod tests {
         ));
         let store = StateStore::new(path.clone()).expect("state store");
         (connection, store, path)
+    }
+
+    #[test]
+    fn rating_collection_plays_an_album_in_disc_and_track_order() {
+        let (connection, store, path) = fixture();
+        // Imported in reverse, so track IDs run against the album order.
+        connection
+            .execute_batch(
+                r#"
+                INSERT INTO tracks VALUES
+                  (11, 'complete', 'Disc two', 'Artist', 'Complete', 2001, 40, NULL, NULL, 120, 'Rock', 'D:\Music', '11.mp3', 1, 2, 1, 2001, 'Aurora Records', 'Artist'),
+                  (12, 'complete', 'Third', 'Artist', 'Complete', 2001, 40, NULL, NULL, 120, 'Rock', 'D:\Music', '12.mp3', 1, NULL, 3, 2001, 'Aurora Records', 'Artist'),
+                  (13, 'complete', 'Second', 'Artist', 'Complete', 2001, 40, NULL, NULL, 120, 'Rock', 'D:\Music', '13.mp3', 1, 0, 2, 2001, 'Aurora Records', 'Artist'),
+                  (14, 'complete', 'First', 'Artist', 'Complete', 2001, 40, NULL, NULL, 120, 'Rock', 'D:\Music', '14.mp3', 1, 1, 1, 2001, 'Aurora Records', 'Artist');
+                "#,
+            )
+            .expect("reversed album");
+        let tracks = query_rating_collection(
+            &connection,
+            RatingCollectionRequest {
+                mode: RatingMode::Tracks,
+                rating: Some(2.0),
+                limit: 10,
+            },
+            &store,
+        )
+        .expect("rating collection");
+        assert_eq!(
+            tracks
+                .iter()
+                .map(|track| track.title.as_str())
+                .collect::<Vec<_>>(),
+            ["First", "Second", "Third", "Disc two"]
+        );
+        drop(store);
+        let _ = fs::remove_file(path);
     }
 
     #[test]

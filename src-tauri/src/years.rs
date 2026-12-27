@@ -432,10 +432,11 @@ fn query_year_queue(
                    WHEN '4.5' THEN 90 WHEN '5' THEN 100 WHEN '5.0' THEN 100 END) AS rating_value,
                  t.love, t.time_seconds, t.canonical_genre, t.album_id,
                  t.file_path, t.filename, t.import_run_id, t.year AS original_year,
-                 chosen.publisher AS publisher, t.display_artist AS display_artist
+                 chosen.publisher AS publisher, t.display_artist AS display_artist,
+                 COALESCE(NULLIF(t.disc_number, 0), 1) AS disc_order, t.track_number
           FROM tracks AS t
           JOIN chosen_albums AS chosen ON chosen.id = t.album_id
-          ORDER BY (t.love = 'L') DESC, rating_value DESC, t.album_id, COALESCE(NULLIF(t.disc_number, 0), 1), t.track_number, t.id
+          ORDER BY (t.love = 'L') DESC, rating_value DESC, t.album_id, disc_order, t.track_number, t.id
           LIMIT :queue_limit
         )
         SELECT p.id, p.title, p.album_artist_display, p.album, p.release_year,
@@ -446,7 +447,7 @@ fn query_year_queue(
         LEFT JOIN lastfm_track_popularity AS l
           ON l.artist_key = lower(trim(p.album_artist_display))
          AND l.track_key = lower(trim(p.title))
-        ORDER BY (p.love = 'L') DESC, p.rating_value DESC, p.album_id, p.id
+        ORDER BY (p.love = 'L') DESC, p.rating_value DESC, p.album_id, p.disc_order, p.track_number, p.id
         "#,
     );
     catalog::query_tracks(
@@ -622,6 +623,44 @@ mod tests {
         .expect("missing release");
         assert_eq!(missing_original.albums[0].id, "missing-original");
         assert_eq!(missing_release.albums[0].id, "missing-release");
+    }
+
+    #[test]
+    fn year_queue_plays_an_album_in_disc_and_track_order() {
+        let connection = fixture();
+        // Imported in reverse, so track IDs run against the album order.
+        connection
+            .execute_batch(
+                r#"
+                INSERT INTO albums VALUES
+                  ('reversed', 'Reversed', 'Artist', 1990, 1990, 4, 4, 0, 800, 'Rock', 80, NULL, NULL, 5, NULL);
+                INSERT INTO tracks VALUES
+                  (11, 'reversed', 'Disc two', 'Artist', 'Reversed', 1990, 1990, 80, NULL, NULL, 200, 'Rock', 'D:\Music', '11.mp3', 1, 2, 1, 'Artist'),
+                  (12, 'reversed', 'Third', 'Artist', 'Reversed', 1990, 1990, 80, NULL, NULL, 200, 'Rock', 'D:\Music', '12.mp3', 1, NULL, 3, 'Artist'),
+                  (13, 'reversed', 'Second', 'Artist', 'Reversed', 1990, 1990, 80, NULL, NULL, 200, 'Rock', 'D:\Music', '13.mp3', 1, 0, 2, 'Artist'),
+                  (14, 'reversed', 'First', 'Artist', 'Reversed', 1990, 1990, 80, NULL, NULL, 200, 'Rock', 'D:\Music', '14.mp3', 1, 1, 1, 'Artist');
+                "#,
+            )
+            .expect("reversed album");
+        let tracks = query_year_queue(
+            &connection,
+            YearQueueRequest {
+                selection: YearSelection {
+                    basis: YearBasis::Release,
+                    year: Some(1990),
+                },
+                limit: 10,
+            },
+            None,
+        )
+        .expect("year queue");
+        assert_eq!(
+            tracks
+                .iter()
+                .map(|track| track.title.as_str())
+                .collect::<Vec<_>>(),
+            ["First", "Second", "Third", "Disc two"]
+        );
     }
 
     #[test]

@@ -1,10 +1,10 @@
 # Aurora
 
-Current version: **0.88.8**
+Current version: **0.88.9**
 
 ## Album track order
 
-Aurora **0.88.7** treats a track without a disc number (empty or `0`) as disc 1 when ordering an album, so it keeps its place by track number in the album page, tag selection and playback queues, as in Aurora NG. Aurora **0.88.8** applies the same rule to whole-album stops in Sonic Journey and to which tracks a publisher queue includes.
+Aurora **0.88.7** treats a track without a disc number (empty or `0`) as disc 1 when ordering an album, so it keeps its place by track number in the album page, tag selection and playback queues, as in Aurora NG. Aurora **0.88.8** applies the same rule to whole-album stops in Sonic Journey and to which tracks a publisher queue includes. Aurora **0.88.9** plays the tracks of an album in disc and track order in publisher, year and rating queues; loved and higher-rated tracks still come first.
 
 ## Sort by Album Score and aligned artist identities
 
