@@ -213,7 +213,7 @@ fn subtitled_book_peaks(
 /// Charts print a subtitle in parentheses ("Silent Running (On Dangerous
 /// Ground)") that library titles often drop. A different recording of the song
 /// ("Song (Live)", "Song (Remix)") is not the same chart run.
-pub(super) fn is_recording_variant(subtitle_title: &str) -> bool {
+pub(crate) fn is_recording_variant(subtitle_title: &str) -> bool {
     const VARIANT_WORDS: [&str; 16] = [
         "live",
         "remix",
@@ -477,6 +477,16 @@ fn query(
 pub(crate) fn load(artist: String, title: String) -> Result<Vec<TrackChartPeak>, String> {
     let connection = catalog::open_catalog(&catalog::default_catalog_path()?)?;
     query(&connection, &artist, &title)
+}
+
+/// Chart info's Hot 100 peak, to check `hot:` against it.
+#[cfg(test)]
+pub(crate) fn hot_100_peak(connection: &Connection, artist: &str, title: &str) -> Option<i64> {
+    query(connection, artist, title)
+        .unwrap_or_default()
+        .into_iter()
+        .find(|peak| peak.label == "Billboard Hot 100")
+        .map(|peak| peak.peak)
 }
 
 #[cfg(test)]

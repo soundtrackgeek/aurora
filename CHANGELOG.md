@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.89.0] - 2026-12-28
+
+### Added
+
+- `hot:` searches a song's best week on the Billboard Hot 100, with the same ranges and `yes`/`no` as the other chart fields. In Albums, `hot:1` finds albums with a song that was number one in any week, which `sbb:1` never did: `sbb:` reads Billboard's annual list. Songs are matched to the weekly chart with Chart info's rules, and each side of a double A-side such as "Come Together / Something" counts.
+
+### Changed
+
+- Song badges show the weekly Hot 100 peak as `HOT` instead of the annual Billboard rank as `BB`, so they compare with `UK`, `VG`, `TI` and `NT`. Songs that are only on Billboard's annual list, such as those from before the Hot 100 began in 1958, no longer have a US badge; Chart info still shows their annual rank. Album badges are unchanged.
+- The search guide and field list explain that `sbb:` is Billboard's annual rank.
+
 ## [0.88.9] - 2026-12-27
 
 ### Fixed

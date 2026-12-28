@@ -1,6 +1,10 @@
 # Aurora
 
-Current version: **0.88.9**
+Current version: **0.89.0**
+
+## Search and badges for the weekly Hot 100
+
+Aurora **0.89.0** adds `hot:`, a song's best week on the Billboard Hot 100. In Albums, `hot:1` finds albums with a song that was number one in any week, as `suk:1` does for the Official UK chart. `sbb:` still reads Billboard's annual list, where 1 is the song of the year. Song badges now show `HOT` instead of `BB`, so all song badges are weekly peaks. The annual rank is still in Chart info. Aurora NG 0.36.0 has both too. See [Weekly peaks and Billboard's annual rank](docs/search.md#weekly-peaks-and-billboards-annual-rank).
 
 ## Album track order
 
@@ -800,7 +804,7 @@ Aurora is a fast, local-first Windows 11 explorer and player for a personal musi
 - Albums now show Music Library's bundled SVG origin-country flag beside the Album Artist on each album card, in opened album detail, and in the Album inspector. Track rows remain deliberately unchanged.
 - Catalog search now supports `country:` by imported origin-country name or two-letter code, including boolean and inherited alternatives such as `country:norway OR sweden`, exact values, `NOT`, and leading `-` exclusions.
 
-- Album cards and detail show only their available US, UK, and Norway chart ranks. Track rows and the Track inspector show only the available Billboard, Official UK, VG Lista, Ti i Skuddet, and Norsktoppen abbreviations, such as `BB:#37`; missing charts take no space.
+- Album cards and detail show only their available US, UK, and Norway chart ranks. Track rows and the Track inspector show only the available Billboard Hot 100, Official UK, VG Lista, Ti i Skuddet, and Norsktoppen abbreviations, such as `HOT:#37`; missing charts take no space.
 - Aurora reads Music Library's materialized rank columns directly, preserving its one canonical rank per album or song instead of recalculating weekly chart history.
 
 - Inbox album intake now retries a bounded number of times when Music Library reports that an apply-time plan became stale. Every retry rebuilds the plan and verifies that the reviewed albums, actions, and destinations are still identical before applying it.

@@ -810,7 +810,7 @@ describe("DeepExplorer", () => {
     afterEach(() => window.localStorage.clear());
 
     it("keeps chart ranks out of the title and hides Charts and Publisher by default", () => {
-      render(<DeepExplorer {...explorerProps({ trackChartRanks: { "track-1": [{ source: "billboard", label: "Billboard Hot 100", shortLabel: "BB", rank: 2 }] } as DeepExplorerProps["trackChartRanks"] })} />);
+      render(<DeepExplorer {...explorerProps({ trackChartRanks: { "track-1": [{ source: "publishedUs", label: "Billboard Hot 100", shortLabel: "HOT", rank: 2 }] } as DeepExplorerProps["trackChartRanks"] })} />);
       const table = screen.getByRole("grid", { name: "Library tracks" });
       expect(within(table).queryByLabelText(/Chart rankings/)).not.toBeInTheDocument();
       expect(within(table).queryByRole("columnheader", { name: /Publisher/ })).not.toBeInTheDocument();

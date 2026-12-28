@@ -28,6 +28,7 @@ mod genre_rule;
 mod genres;
 mod hidden_favorites;
 mod history;
+mod hot_100;
 mod id3_write;
 mod inbox;
 mod jev;

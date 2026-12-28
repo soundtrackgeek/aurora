@@ -326,10 +326,12 @@ fn source_shape(source: ChartSource) -> SourceShape {
     }
 }
 
+/// The chart badges of songs and albums, in column order of `catalog_rankings_sql`.
+/// Songs show their weekly Hot 100 peak (see `hot_100`), a best week like the
+/// other song charts; Billboard's own rank column is its annual list.
 fn catalog_rank_sources(kind: ChartKind) -> &'static [(ChartSource, &'static str)] {
     match kind {
         ChartKind::Singles => &[
-            (ChartSource::Billboard, "BB"),
             (ChartSource::OfficialUk, "UK"),
             (ChartSource::VgLista, "VG"),
             (ChartSource::TiISkuddet, "TI"),
@@ -1133,8 +1135,8 @@ fn validate_catalog_rank_request(request: &CatalogChartRankRequest) -> Result<()
 fn catalog_rankings_sql(kind: ChartKind, placeholders: &str) -> String {
     match kind {
         ChartKind::Singles => format!(
-            "SELECT CAST(id AS TEXT), billboard_single_rank, official_uk_rank, \
-                    vg_lista_rank, ti_i_skuddet_rank, norsktoppen_rank \
+            "SELECT CAST(id AS TEXT), official_uk_rank, vg_lista_rank, \
+                    ti_i_skuddet_rank, norsktoppen_rank, display_artist, title \
              FROM tracks WHERE id IN ({placeholders})"
         ),
         ChartKind::Albums => format!(
@@ -1170,10 +1172,31 @@ fn query_catalog_kind_rankings(
         .prepare(&sql)
         .map_err(|error| format!("Could not prepare catalog chart rankings: {error}"))?;
     let sources = catalog_rank_sources(kind);
+    let hot_100 = match kind {
+        ChartKind::Singles => Some(
+            crate::hot_100::index(connection)
+                .map_err(|error| format!("Could not read the Billboard Hot 100: {error}"))?,
+        ),
+        ChartKind::Albums => None,
+    };
     let rows = statement
         .query_map(params_from_iter(parameters), |row| {
             let entity_id = row.get(0)?;
             let mut ranks = Vec::new();
+            if let Some(hot_100) = &hot_100 {
+                let artist = row.get::<_, Option<String>>("display_artist")?;
+                let title = row.get::<_, Option<String>>("title")?;
+                if let Some(rank) =
+                    hot_100.peak(&artist.unwrap_or_default(), &title.unwrap_or_default())
+                {
+                    ranks.push(CatalogChartRank {
+                        source: ChartSource::PublishedUs,
+                        label: "Billboard Hot 100",
+                        short_label: "HOT",
+                        rank,
+                    });
+                }
+            }
             for (index, (source, short_label)) in sources.iter().enumerate() {
                 if let Some(rank) = row
                     .get::<_, Option<i64>>(index + 1)?
@@ -1800,6 +1823,8 @@ mod tests {
                 r#"
                 CREATE TABLE tracks (
                   id INTEGER PRIMARY KEY,
+                  display_artist TEXT,
+                  title TEXT,
                   billboard_single_rank INTEGER,
                   official_uk_rank INTEGER,
                   vg_lista_rank INTEGER,
@@ -1812,11 +1837,14 @@ mod tests {
                   official_uk_rank INTEGER,
                   vg_lista_rank INTEGER
                 );
-                INSERT INTO tracks VALUES (7, 4, 14, 1, 10, 15);
+                INSERT INTO tracks VALUES (7, 'The Beatles', 'Something', 4, 14, 1, 10, 15);
                 INSERT INTO albums VALUES ('album-7', 14, 4, 1);
                 "#,
             )
             .expect("chart ranking fixtures");
+        connection
+            .execute_batch(crate::hot_100::tests::CHARTS)
+            .expect("Hot 100 fixtures");
 
         let rankings = query_catalog_rankings(
             &connection,
@@ -1832,7 +1860,7 @@ mod tests {
                 .iter()
                 .map(|rank| (rank.short_label, rank.rank))
                 .collect::<Vec<_>>(),
-            vec![("BB", 4), ("UK", 14), ("VG", 1), ("TI", 10), ("NT", 15)]
+            vec![("HOT", 1), ("UK", 14), ("VG", 1), ("TI", 10), ("NT", 15)]
         );
         assert_eq!(
             rankings.albums["album-7"]

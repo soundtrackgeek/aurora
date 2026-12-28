@@ -327,7 +327,7 @@ export async function loadCatalogChartRankings(request: CatalogChartRankRequest)
     const tracks = Object.fromEntries(request.trackIds.flatMap((id, index) => {
       if (index % 3 !== 0) return [];
       const ranks = [
-        { source: "billboard", label: "Billboard", shortLabel: "BB", rank: 4 + index },
+        { source: "publishedUs", label: "Billboard Hot 100", shortLabel: "HOT", rank: 4 + index },
         { source: "officialUk", label: "Official UK", shortLabel: "UK", rank: 14 + index },
         { source: "vgLista", label: "VG Lista", shortLabel: "VG", rank: 1 + index },
         { source: "tiISkuddet", label: "Ti i Skuddet", shortLabel: "TI", rank: 10 + index },

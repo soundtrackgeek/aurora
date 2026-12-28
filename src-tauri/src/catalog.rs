@@ -393,6 +393,7 @@ pub(crate) fn register_catalog_functions(connection: &Connection) -> Result<(), 
         )
         .map_err(|error| format!("Could not configure live catalog file checks: {error}"))?;
     crate::library_naming::register(connection)?;
+    crate::hot_100::register(connection)?;
     crate::vibe::register(connection)
 }
 
@@ -1301,6 +1302,9 @@ enum ExtendedSearchField {
     SingleVg,
     SingleTi,
     SingleNt,
+    /// `hot:` is a song's best week on the Billboard Hot 100 (see `hot_100`); on
+    /// Albums, any of their tracks'.
+    Hot100,
 }
 
 impl ExtendedSearchField {
@@ -1663,6 +1667,7 @@ fn parse_search_field(value: &str) -> Option<CatalogSearchField> {
         "svg" => Some(CatalogSearchField::Extended(ExtendedSearchField::SingleVg)),
         "sti" => Some(CatalogSearchField::Extended(ExtendedSearchField::SingleTi)),
         "snt" => Some(CatalogSearchField::Extended(ExtendedSearchField::SingleNt)),
+        "hot" => Some(CatalogSearchField::Extended(ExtendedSearchField::Hot100)),
         "artist" => Some(CatalogSearchField::Artist),
         "aartist" => Some(CatalogSearchField::AlbumArtist),
         "album" => Some(CatalogSearchField::Album),
@@ -1715,7 +1720,7 @@ fn parse_extended_search(
     }
     if (matches!(
         field,
-        Dissolved | Dead | Rename | Billboard | Uk | Vg | Ti | Nt
+        Dissolved | Dead | Rename | Billboard | Uk | Vg | Ti | Nt | Hot100
     ) || field.single_chart().is_some())
         && matches!(value.to_ascii_lowercase().as_str(), "yes" | "no")
     {
@@ -1905,6 +1910,16 @@ fn extended_search_predicate(
                 "EXISTS (SELECT 1 FROM temp.aurora_disc_totals AS disc WHERE disc.file_path = {alias}.file_path AND disc.filename = {alias}.filename AND {condition})"
             )
         });
+    }
+    if *field == Hot100 {
+        params.push(Value::Real(from.unwrap_or(1.0)));
+        params.push(Value::Real(to.unwrap_or(f64::from(i32::MAX))));
+        let column = if album { "album_id" } else { "id" };
+        let not = if *present == Some(false) { "NOT " } else { "" };
+        return Some(format!(
+            "{alias}.id {not}IN {}",
+            crate::hot_100::tracks_sql(column)
+        ));
     }
     if matches!(field, Rank | FinalRank | ArtistRank | FinalArtistRank) {
         let (rank, query) = match field {
@@ -4731,6 +4746,102 @@ mod tests {
         );
         assert!(parse_catalog_search("///").is_err());
         assert!(parse_catalog_search(&vec!["term"; 40].join(" ")).is_err());
+    }
+
+    #[test]
+    fn hot_searches_the_weekly_hot_100_peak() {
+        let directory = tempfile::tempdir().unwrap();
+        let db = Connection::open(directory.path().join("catalog.sqlite3")).unwrap();
+        db.execute_batch(crate::hot_100::tests::CHARTS).unwrap();
+        db.execute_batch(
+            "CREATE TABLE albums (id TEXT);
+             INSERT INTO albums VALUES ('abbey'), ('artist'), ('other');
+             CREATE TABLE tracks (id INTEGER, album_id TEXT, display_artist TEXT, title TEXT, billboard_single_rank INTEGER);
+             INSERT INTO tracks VALUES
+               (1, 'abbey', 'The Beatles', 'Something', 30),
+               (2, 'abbey', 'The Beatles', 'Because', NULL),
+               (3, 'artist', 'Artist', 'Song', 1),
+               (4, 'other', 'Other', 'Song', NULL);",
+        )
+        .unwrap();
+        register_catalog_functions(&db).unwrap();
+        let run = |query: &str, album: bool| -> Vec<String> {
+            let search = parse_catalog_search(query).unwrap();
+            let mut params = Vec::new();
+            let mut sql = if album {
+                "SELECT a.id FROM albums a WHERE 1=1"
+            } else {
+                "SELECT CAST(t.id AS TEXT) FROM tracks t WHERE 1=1"
+            }
+            .to_owned();
+            if album {
+                push_album_search_predicates(&mut sql, &mut params, &search);
+            } else {
+                push_track_search_predicates(&mut sql, &mut params, &search);
+            }
+            db.prepare(&sql)
+                .unwrap()
+                .query_map(params_from_iter(params.iter()), |row| row.get(0))
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap()
+        };
+        // The weekly peak, not the annual Billboard rank `sbb:` reads.
+        assert_eq!(run("hot:1", true), ["abbey"]);
+        assert_eq!(run("sbb:1", true), ["artist"]);
+        assert_eq!(run("hot:1", false), ["1"]);
+        assert_eq!(run("hot:2..10", true), ["artist"]);
+        assert_eq!(run("hot:..10", true), ["abbey", "artist"]);
+        assert_eq!(run("hot:2.. AND sbb:1", true), ["artist"]);
+        assert_eq!(run("hot:yes", false), ["1", "3"]);
+        assert_eq!(run("hot:no", true), ["other"]);
+        assert_eq!(run("hot:no", false), ["2", "4"]);
+        assert_eq!(run("NOT hot:1", true), ["artist", "other"]);
+        assert!(parse_catalog_search("hot:0").is_err());
+    }
+
+    /// Checks `hot:` against Chart info on the real library:
+    /// `cargo test benchmark_hot_100 -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn benchmark_hot_100_search() {
+        let db = open_catalog(&default_catalog_path().unwrap()).unwrap();
+        for query in ["hot:1", "hot:1", "hot:no", "sbb:1", "suk:1"] {
+            let mut sql = "SELECT COUNT(*) FROM albums a WHERE 1=1".to_owned();
+            let mut params = Vec::new();
+            push_album_search_predicates(
+                &mut sql,
+                &mut params,
+                &parse_catalog_search(query).unwrap(),
+            );
+            let start = std::time::Instant::now();
+            let count: i64 = db
+                .query_row(&sql, params_from_iter(params.iter()), |row| row.get(0))
+                .unwrap();
+            println!("{query}: {count} albums in {:?}", start.elapsed());
+        }
+        let songs = db
+            .prepare(
+                "SELECT display_artist, title, aurora_hot_peak(display_artist, title) FROM tracks
+                 WHERE id % 97 = 0 AND aurora_hot_artist(display_artist)",
+            )
+            .unwrap()
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+            .unwrap()
+            .collect::<Result<Vec<(String, String, Option<i64>)>, _>>()
+            .unwrap();
+        let mut different = 0;
+        for (artist, title, peak) in &songs {
+            let shown = crate::charts::track_peaks::hot_100_peak(&db, artist, title);
+            if shown != *peak {
+                different += 1;
+                println!("{artist} - {title}: hot {peak:?}, Chart info {shown:?}");
+            }
+        }
+        println!(
+            "{different} of {} songs differ from Chart info",
+            songs.len()
+        );
     }
 
     #[test]

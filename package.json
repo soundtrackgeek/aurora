@@ -1,7 +1,7 @@
 {
   "name": "aurora",
   "private": true,
-  "version": "0.88.9",
+  "version": "0.89.0",
   "type": "module",
   "scripts": {
     "dev": "vite",

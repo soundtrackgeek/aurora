@@ -341,17 +341,30 @@ Reversed ranges, empty ranges (`..`), non-finite numbers, out-of-range ratings, 
 
 ### Singles charts on Albums
 
-`sbb:`, `suk:`, `svg:`, `sti:`, and `snt:` search the singles charts in Albums too. An album matches when at least one of its tracks charted as a single in the range:
+`hot:`, `sbb:`, `suk:`, `svg:`, `sti:`, and `snt:` search the singles charts in Albums too. An album matches when at least one of its tracks charted as a single in the range:
 
 | Singles chart | Presence | Absence | Closed range | Lower bound | Upper bound |
 | --- | --- | --- | --- | --- | --- |
-| Billboard | `sbb:yes` | `sbb:no` | `sbb:5..10` | `sbb:5..` | `sbb:..10` |
+| Billboard Hot 100 (weekly) | `hot:yes` | `hot:no` | `hot:5..10` | `hot:5..` | `hot:..10` |
+| Billboard (annual) | `sbb:yes` | `sbb:no` | `sbb:5..10` | `sbb:5..` | `sbb:..10` |
 | Official UK | `suk:yes` | `suk:no` | `suk:5..10` | `suk:5..` | `suk:..10` |
 | VG-lista | `svg:yes` | `svg:no` | `svg:5..10` | `svg:5..` | `svg:..10` |
 | Ti i skuddet | `sti:yes` | `sti:no` | `sti:5..10` | `sti:5..` | `sti:..10` |
 | Norsktoppen | `snt:yes` | `snt:no` | `snt:5..10` | `snt:5..` | `snt:..10` |
 
 `year:1990 AND sti:5..10` finds albums from 1990 with a track that peaked between 5th and 10th place on Ti i skuddet. `snt:no` finds albums none of whose tracks charted on Norsktoppen. On Songs, the fields are the same as `bb:`, `uk:`, `vg:`, `ti:`, and `nt:`: the song's own singles rank. On Albums, `vg:` still reads the album's own VG-lista album rank, and `svg:` its tracks' VG-lista singles ranks. The ranks follow the same rules as the other chart fields.
+
+#### Weekly peaks and Billboard's annual rank
+
+`hot:`, `suk:`, `svg:`, `sti:`, and `snt:` read a song's best week, so `hot:1` and `suk:1` find songs that were number one in any week. `sbb:` reads Billboard's **annual** list, where 1 is the biggest song of a whole year: `sbb:1` finds at most one song per year, and a song that topped the Hot 100 for weeks can still have `sbb` rank 7. `bb:` in Songs is the same annual rank.
+
+To find albums with a US number one that are not fully rated yet:
+
+```text
+hot:1 AND cr:..99 AND sort:random NOT genre:soundtrack OR scores NOT aartist:"various artists"
+```
+
+`hot:` uses the weekly Billboard Hot 100 books in Music Library (the chart starts in August 1958) and matches them to your songs by artist and title. It follows the same rules as Chart info, which allow for differently printed collaborations and subtitles. It also matches each side of a double A-side: "Come Together / Something" counts for both songs, although Chart info does not list it for either. A catalog without published weekly charts matches nothing for `hot:1`. The `HOT` badge on songs shows the same peak.
 
 ### Prefix and exact matching
 
