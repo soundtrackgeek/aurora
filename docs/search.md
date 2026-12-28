@@ -293,20 +293,20 @@ Albums without an Album Score or an original year have no Rank. Equal scores sha
 
 ### Artist Rank: `arank:` and `afrank:`
 
-`arank:` searches the circled **Artist Rank** shown in the top-left corner of album covers: an album's place by Album Score among all fully rated albums from the same artist (across every year and genre). Albums with no rated tracks have no Artist Rank and show no badge.
+`arank:` searches the circled **Artist Rank** shown in the top-left corner of album covers: an album's place by Album Score among all fully rated albums from the same artist, across every year. Scores are ranked only against the artist's other scores, soundtracks only against their other soundtracks, and all other albums against each other, as for `rank:`. Albums with no rated tracks have no Artist Rank and show no badge.
 
 Like `rank:`, `arank:` includes **provisional** ranks (white badge) for albums with at least one rated track that are still being rated. Those albums are placed among the artist's fully rated albums without pushing finished albums down. `afrank:` (final artist rank) matches only albums with every track rated (green badge).
 
 | Search | Finds |
 | --- | --- |
-| `arank:1` | Every artist's #1 albums, including albums still being rated that currently lead the artist |
+| `arank:1` | Every artist's #1 albums (one per pool: scores, soundtracks and everything else), including albums still being rated that currently lead the artist |
 | `afrank:1` | Every artist's settled #1 albums (100% rated) |
 | `afrank:3..5` | Albums ranked 3rd through 5th for their artist (100% rated) |
-| `afrank:..3` | Every artist's final top three albums |
+| `afrank:..3` | Every artist's final top three albums in each pool |
 | `arank:1 AND NOT afrank:1..` | Albums still being rated that currently rank #1 for their artist |
 | `aartist:Hans Zimmer AND sort:afrank` | Hans Zimmer's albums ordered by final Artist Rank, with unfinished and unrated albums last |
 
-Equal scores share a rank (1, 2, 2, 4). Bounds are positive whole numbers and inclusive. On Songs, `arank:` and `afrank:` match the tracks of albums with that Artist Rank.
+Equal scores share a rank (1, 2, 2, 4), and an artist can have a #1 score, a #1 soundtrack and a #1 other album. Bounds are positive whole numbers and inclusive. On Songs, `arank:` and `afrank:` match the tracks of albums with that Artist Rank.
 
 `sort:arank` orders Albums by the cover's Artist Rank (best first, higher Album Score first on ties, unrated albums last), and `sort:afrank` orders by final Artist Rank only (putting albums still being rated last). `sort:..arank` and `sort:..afrank` reverse the order while still placing unranked albums last. To compare albums head-to-head across solo and collaboration credits (such as `aartist:Hans Zimmer`), use `sort:score` / `sort:score..` (highest first) or `sort:fscore` / `sort:fscore..` (100%-rated albums only, highest first), and `sort:..score` / `sort:..fscore` for lowest first. All of these sorts are available in Albums only.
 

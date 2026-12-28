@@ -588,13 +588,15 @@ function albumArtistRankKey(album: Pick<AlbumSummary, "artist" | "artistId">): s
   return album.artistId?.trim() || album.artist.trim().toLowerCase() || "unknown";
 }
 
-/** Competition ranks (1, 2, 2, 4) by Album Score among the artist's fully rated albums, once at least one track is rated. */
+/** Competition ranks (1, 2, 2, 4) by Album Score among the artist's fully rated albums in the same pool, once at least one track is rated. */
 export function withAlbumArtistRanks<T extends AlbumSummary>(albums: readonly T[]): T[] {
   return albums.map((album) => {
     if (album.albumScore === null || album.ratedTracks <= 0) return { ...album, artistRank: null };
     const artistKey = albumArtistRankKey(album);
+    const pool = albumRankPool(album.genre);
     const higher = albums.filter((other) => other.id !== album.id
       && albumArtistRankKey(other) === artistKey
+      && albumRankPool(other.genre) === pool
       && other.albumScore !== null
       && other.totalTracks > 0 && other.ratedTracks >= other.totalTracks
       && other.albumScore > album.albumScore! + 1e-9).length;

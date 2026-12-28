@@ -412,7 +412,7 @@ function AlbumArtistRankBadge({ album }: { album: ExplorerAlbum }) {
   const rank = album.artistRank ?? null;
   if (rank === null || album.ratedTracks <= 0) return null;
   const complete = album.totalTracks > 0 && album.ratedTracks >= album.totalTracks;
-  const label = `Artist Rank ${rank} by Album Score among fully rated albums by ${album.artist}${complete ? "" : " (provisional until every track is rated)"}`;
+  const label = `Artist Rank ${rank} by Album Score among ${album.artist}'s fully rated ${RANK_POOL_LABELS[albumRankPool(album.genre)]}${complete ? "" : " (provisional until every track is rated)"}`;
   return (
     <span
       className={`deep-explorer-album-artist-rank${complete ? " is-complete" : ""}`}

@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.89.1] - 2026-12-28
+
+### Fixed
+
+- **Artist Rank no longer mixes in soundtracks and scores**: the circled number on album covers, `arank:`, `afrank:`, `sort:arank` and `sort:afrank` counted every album by the artist, so an Elvis Presley studio album was pushed down by his film soundtracks. Scores are ranked only against the artist's other scores, soundtracks only against their other soundtracks, and all other albums against each other, as year Rank already does.
+
+### Changed
+
+- The Artist Rank tooltip says which of the artist's albums are compared.
+
 ## [0.89.0] - 2026-12-28
 
 ### Added

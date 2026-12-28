@@ -1,6 +1,6 @@
 # Aurora
 
-Current version: **0.89.0**
+Current version: **0.89.1**
 
 ## Search and badges for the weekly Hot 100
 
@@ -30,7 +30,7 @@ Aurora **0.87.1** lists every album that failed in an Inbox conversion with its 
 
 ## Artist Rank on covers, search, and sort
 
-Aurora **0.85.0** shows a circled **Artist Rank** in the top-left corner of album covers: each album's place by Album Score among all albums from the same artist (across every year and genre). It stays hidden when no tracks are rated yet, shows in white while the album is still being rated (placed among the artist's fully rated albums without pushing finished albums down), turns green once every track is rated, and updates live as you rate tracks. Search with `arank:` (provisional or final) and `afrank:` (100% rated only), including ranges like `afrank:3..5` and `afrank:..3`, and sort Albums with `sort:arank` / `sort:..arank` and `sort:afrank` / `sort:..afrank` (such as `aartist:Hans Zimmer AND sort:afrank`). Aurora NG **0.34.0** supports the same cover badge, search fields, and sorts. See `docs/search.md`.
+Aurora **0.85.0** shows a circled **Artist Rank** in the top-left corner of album covers: each album's place by Album Score among the same artist's albums from every year. Since Aurora **0.89.1** and Aurora NG **0.36.1**, scores are ranked only against the artist's other scores, soundtracks only against their other soundtracks, and all other albums against each other. It stays hidden when no tracks are rated yet, shows in white while the album is still being rated (placed among the artist's fully rated albums without pushing finished albums down), turns green once every track is rated, and updates live as you rate tracks. Search with `arank:` (provisional or final) and `afrank:` (100% rated only), including ranges like `afrank:3..5` and `afrank:..3`, and sort Albums with `sort:arank` / `sort:..arank` and `sort:afrank` / `sort:..afrank` (such as `aartist:Hans Zimmer AND sort:afrank`). Aurora NG **0.34.0** supports the same cover badge, search fields, and sorts. See `docs/search.md`.
 
 ## Search and group by TMDB score credits
 

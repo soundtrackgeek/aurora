@@ -4092,18 +4092,16 @@ mod tests {
             ids
         };
 
-        assert_eq!(sorted(album_ids("afrank:1", None)), ["hz1", "kw1"]);
-        assert_eq!(
-            sorted(album_ids("afrank:3..5", None)),
-            ["hz3", "hz4", "hz5"]
-        );
+        // The soundtrack hz4 is ranked apart from the scores.
+        assert_eq!(sorted(album_ids("afrank:1", None)), ["hz1", "hz4", "kw1"]);
+        assert_eq!(sorted(album_ids("afrank:3..5", None)), ["hz3", "hz5"]);
         assert_eq!(
             sorted(album_ids("afrank:..3", None)),
-            ["hz1", "hz2", "hz3", "kw1"]
+            ["hz1", "hz2", "hz3", "hz4", "kw1"]
         );
         assert_eq!(
             sorted(album_ids("arank:1", None)),
-            ["hz1", "hz_wip", "kw1", "kw_wip"]
+            ["hz1", "hz4", "hz_wip", "kw1", "kw_wip"]
         );
         assert!(!album_ids("arank:1..", None).contains(&"hz_zero".to_owned()));
 
@@ -4123,7 +4121,7 @@ mod tests {
         }
 
         // aartist:Hans Zimmer AND sort:afrank (with and without paging).
-        let hz_final = ["hz1", "hz2", "hz3", "hz4", "hz5", "hz_wip", "hz_zero"];
+        let hz_final = ["hz1", "hz4", "hz2", "hz3", "hz5", "hz_wip", "hz_zero"];
         assert_eq!(
             album_ids("aartist:\"Hans Zimmer\" AND sort:afrank", None),
             hz_final
@@ -4134,16 +4132,16 @@ mod tests {
         );
         assert_eq!(
             album_ids("aartist:\"Hans Zimmer\" AND sort:..afrank", Some(3)),
-            ["hz5", "hz4", "hz3", "hz2", "hz1", "hz_zero", "hz_wip"]
+            ["hz5", "hz3", "hz2", "hz4", "hz1", "hz_zero", "hz_wip"]
         );
-        let hz_all = ["hz_wip", "hz1", "hz2", "hz3", "hz4", "hz5", "hz_zero"];
+        let hz_all = ["hz_wip", "hz1", "hz4", "hz2", "hz3", "hz5", "hz_zero"];
         assert_eq!(
             album_ids("aartist:\"Hans Zimmer\" AND sort:arank", Some(2)),
             hz_all
         );
         assert_eq!(
             album_ids("aartist:\"Hans Zimmer\" AND sort:..arank", Some(3)),
-            ["hz5", "hz4", "hz3", "hz2", "hz1", "hz_wip", "hz_zero"]
+            ["hz5", "hz3", "hz2", "hz4", "hz1", "hz_wip", "hz_zero"]
         );
 
         // On Songs, afrank: matches the containing album's artist rank; sort:afrank is Albums only.

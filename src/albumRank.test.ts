@@ -49,7 +49,7 @@ describe("album year ranks", () => {
     expect(albumRankPool(null)).toBe("general");
   });
 
-  it("ranks albums by artist across years and genres, only once a track is rated", () => {
+  it("ranks albums by artist across years within a pool, only once a track is rated", () => {
     const zimmer = (id: string, year: number | null, genre: string, score: number | null, ratedTracks = 10): AlbumSummary => ({
       ...album(id, year, genre, score),
       artist: "Hans Zimmer",
@@ -66,12 +66,22 @@ describe("album year ranks", () => {
     ]).map((entry) => [entry.id, entry.artistRank]));
     expect(ranks).toEqual({
       hz1: 1,
-      hz2: 2,
+      hz2: 1,
       hz3: 2,
-      hz4: 4,
+      hz4: 3,
       "hz-wip": 1,
       "hz-unrated": null,
       other: 1,
     });
+  });
+
+  it("leaves soundtracks and scores out of an artist's other album ranks", () => {
+    const ranks = Object.fromEntries(withAlbumArtistRanks([
+      album("rock", 1956, "Rock & Roll", 28.7),
+      album("ost", 1958, "Soundtrack", 28.4),
+      album("tv", 1968, "TV", 20),
+      album("country", 1969, "Country Soul", 3.5),
+    ]).map((entry) => [entry.id, entry.artistRank]));
+    expect(ranks).toEqual({ rock: 1, country: 2, ost: 1, tv: 1 });
   });
 });
