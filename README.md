@@ -1,6 +1,6 @@
 # Aurora
 
-Current version: **0.89.1**
+Current version: **0.89.2**
 
 ## Search and badges for the weekly Hot 100
 
@@ -266,6 +266,7 @@ Aurora answers questions about the library through a local, read-only [MCP](http
   - `codex mcp add aurora -- "C:\Users\<you>\AppData\Local\Aurora\aurora.exe" --mcp`
 
   The settings show both commands with your real path, ready to copy.
+- **`aurora.exe` in Task Manager after closing Aurora.** Claude Code, Codex and apps built on them, such as T3 Code, each keep an `aurora.exe --mcp` process per open session. It is their connection to the library, not a leftover Aurora window, and it ends with the session. Task Manager's **Command line** column (Details tab) shows `--mcp`. Ending it is safe, but that session loses Aurora's tools until it reconnects. Since **0.89.2**, closing Aurora also stops an Assistant answer that is still running, with the processes it started.
 - **Tools.** `library_overview`, `search_syntax`, `search_songs`, `search_albums`, `search_artists`, `album_detail`, `artist_detail`, `list_genres`, `genre_detail`, `genre_tag_variants`, `albums_with_mixed_genres`, `albums_with_multiple_genres`, `listening_report`, `ratings_overview`, `year_overview`, `describe_sound`, `tracks_like` and `proposal_status` only read. `show_in_aurora` and `propose_genre_changes` act on Aurora (0.63.0).
 - **Control Aurora (0.63.0).** Turn on **Let AI assistants control Aurora** as well. Aurora must be running; the terminal's MCP server reaches it over `127.0.0.1` with a random token. `show_in_aurora` opens Songs, Albums or Artists with a search query. `propose_genre_changes` sends genre changes, which open **Review genre changes**: check the current tags, untick or edit albums, and choose **Write genre** to write the genre to every track of each album, the same way the album tag editor does. Nothing is written until you do, and proposals do not survive a restart. For a one-genre-per-album rule, ask for example "Find the albums with more than one genre and propose one genre for each"; `albums_with_multiple_genres` finds them, and `genres:2..` lists them in the search box. If you registered the server in a terminal before 0.63.0, start a new CLI session to see the new tools. Searches use Aurora's own query language, which needs an explicit `AND` between field terms (`aartist:madonna AND love:1`).
 - **Ears (0.67.0).** `describe_sound` tells an assistant what albums or tracks sound like (Orchestral, Choir, Synth and the other sound descriptors) and how well they fit a description in words, and `tracks_like` finds the tracks or albums that sound most like one, narrowed by a search such as `cr:0`. Ask for example "Find unrated albums that sound like Vangelis in the 1980s" or "Which of my Soundtrack albums are really orchestral scores?". They read Music Library's audio analysis, so they cover the music it has analyzed.

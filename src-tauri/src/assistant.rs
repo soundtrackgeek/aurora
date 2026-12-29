@@ -477,6 +477,18 @@ impl AssistantRuns {
         }
     }
 
+    /// Stops every run when Aurora exits. Never waits: a finishing run holds
+    /// its lock until the CLI has ended.
+    pub(crate) fn stop_all(&self) {
+        if let Ok(children) = self.children.lock() {
+            for child in children.values() {
+                if let Ok(mut child) = child.try_lock() {
+                    let _ = child.kill();
+                }
+            }
+        }
+    }
+
     fn insert(&self, run_id: &str, child: Arc<Mutex<Child>>) {
         if let Ok(mut children) = self.children.lock() {
             children.insert(run_id.to_owned(), child);
@@ -630,6 +642,8 @@ pub(crate) fn send(
     let mut child = command
         .spawn()
         .map_err(|error| format!("Could not start {}: {error}", request.backend.label()))?;
+    // The CLI starts its own `aurora --mcp`; neither may outlive Aurora.
+    crate::child_lifetime::end_with_aurora(&child);
     let stdout = child
         .stdout
         .take()

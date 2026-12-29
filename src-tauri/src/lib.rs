@@ -11,6 +11,7 @@ mod catalog_view;
 mod chart_identity;
 mod chart_song_match;
 mod charts;
+mod child_lifetime;
 mod connections;
 mod control;
 mod cover_cache;
@@ -2783,6 +2784,8 @@ pub fn run() {
                 }
                 release_global_shortcuts(app);
                 media_controls::release(app);
+                app.state::<std::sync::Arc<assistant::AssistantRuns>>()
+                    .stop_all();
                 app.state::<native_events::NativeBackgroundTasks>().stop();
             }
         });

@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.89.2] - 2026-12-29
+
+### Fixed
+
+- Closing Aurora while the Assistant is still answering no longer leaves Claude Code or Codex, and the `aurora.exe --mcp` it started, running in the background. On Windows they also end if Aurora crashes or is ended from Task Manager.
+
+### Changed
+
+- The README explains why `aurora.exe --mcp` processes stay open while a Claude Code, Codex or T3 Code session is connected to Aurora.
+
 ## [0.89.1] - 2026-12-28
 
 ### Fixed
