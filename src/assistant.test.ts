@@ -28,8 +28,8 @@ describe("applyAssistantEvent", () => {
 
 describe("terminal commands", () => {
   it("quotes paths with spaces", () => {
-    const command = ["/Applications/My Aurora/aurora", "--mcp"];
-    expect(claudeAddCommand(command)).toBe('claude mcp add --scope user aurora -- "/Applications/My Aurora/aurora" --mcp');
+    const command = ["/Applications/My Aurora/aurora-mcp"];
+    expect(claudeAddCommand(command)).toBe('claude mcp add --scope user aurora -- "/Applications/My Aurora/aurora-mcp"');
     expect(codexAddCommand(["/usr/bin/aurora", "--mcp"])).toBe("codex mcp add aurora -- /usr/bin/aurora --mcp");
   });
 });

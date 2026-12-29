@@ -6,7 +6,7 @@ Aurora exposes its library to AI assistants through a local [Model Context Proto
 
 ## The server
 
-- **Start:** `aurora.exe --mcp`. `main` checks for the flag before Tauri starts, so no window opens and the single-instance lock is not taken.
+- **Start:** `aurora-mcp.exe`, installed beside `aurora.exe` since 0.90.0. It opens no window and never takes the single-instance lock. The installer closes it before an update or uninstall, because Windows cannot replace a running program. `aurora.exe --mcp` still starts the same server: `main` checks for the flag before Tauri starts, so no window opens and the single-instance lock is not taken.
 - **Transport:** newline-delimited JSON-RPC 2.0 over stdio. The methods are `initialize` (protocol versions 2025-11-25, 2025-06-18, 2025-03-26 and 2024-11-05), `ping`, `tools/list` and `tools/call`. Notifications get no reply, and any other method returns `-32601`.
 - **Access:** `aurora-assistant.json` in Aurora's app data folder holds `libraryAccess` and `appControl`, which both default to `false`. The server rereads them on every `tools/call` and refuses every call while `libraryAccess` is off, and the control tools while `appControl` is off.
 - **Databases:** the server opens the state database only if it is at the current schema version, and never migrates it. It opens history without recovering interrupted sessions or publishing to Tonehavn. It reads the Music Library catalog the same way Aurora does.

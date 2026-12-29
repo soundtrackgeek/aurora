@@ -1591,7 +1591,7 @@ function App() {
 
         <div className="profile">
           <CircleUserRound aria-hidden="true" />
-          <span><strong>Jørn</strong><small>Aurora 0.89.2</small></span>
+          <span><strong>Jørn</strong><small>Aurora 0.90.0</small></span>
           <Settings aria-hidden="true" />
         </div>
       </aside>}

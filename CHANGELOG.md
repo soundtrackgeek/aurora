@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.90.0] - 2026-12-29
+
+### Added
+
+- The MCP server is now its own program, `aurora-mcp.exe`, installed beside `aurora.exe`. AI sessions connected to Aurora no longer show up as an `aurora.exe` that seems to have stayed open. The Assistant and the commands in the settings use it.
+
+### Changed
+
+- The installer closes `aurora-mcp.exe` before it updates or uninstalls Aurora.
+- `aurora.exe --mcp` still works for clients that are already registered. Register Aurora again to switch them to `aurora-mcp.exe`.
+
 ## [0.89.2] - 2026-12-29
 
 ### Fixed

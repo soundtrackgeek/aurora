@@ -1,9 +1,11 @@
 [package]
 name = "aurora"
-version = "0.89.2"
+version = "0.90.0"
 description = "A fast, local-first explorer for a personal music universe"
 authors = ["JÃƒÂ¸rn Tillnes"]
 edition = "2024"
+# src/bin/aurora-mcp.rs is the MCP server; this is the app.
+default-run = "aurora"
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 

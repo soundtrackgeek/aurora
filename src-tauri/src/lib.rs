@@ -2431,7 +2431,7 @@ async fn tonehavn_logout(app: AppHandle) -> Result<tonehavn::Status, String> {
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
-/// Serves Aurora's read-only MCP server over stdio (`aurora --mcp`) instead of
+/// Serves Aurora's read-only MCP server over stdio (`aurora-mcp`) instead of
 /// opening the window. Returns the process exit code.
 pub fn run_mcp_server() -> i32 {
     mcp::run_stdio()

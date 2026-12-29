@@ -5,8 +5,8 @@
 )]
 
 fn main() {
-    // `aurora --mcp` serves the read-only MCP server over stdio for Claude
-    // Code, Codex and other MCP clients. It branches before Tauri starts, so
+    // `aurora --mcp` serves the MCP server like `aurora-mcp`, for clients that
+    // were registered before 0.90.0. It branches before Tauri starts, so
     // it opens no window and does not trip the single-instance guard.
     if std::env::args_os()
         .skip(1)

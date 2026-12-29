@@ -2,7 +2,7 @@
 //!
 //! The assistant never talks to a model directly. It starts the user's own
 //! Claude Code or OpenAI Codex CLI in non-interactive mode, gives it only
-//! Aurora's read-only MCP server (`aurora --mcp`), and turns the CLI's JSON
+//! Aurora's read-only MCP server (`aurora-mcp`), and turns the CLI's JSON
 //! event stream into `assistant://event` messages for the WebView. The CLI's
 //! own sign-in pays for the requests, so Aurora handles no AI credentials.
 //!
@@ -167,10 +167,17 @@ fn cli_status(configured: &str, detect: fn() -> Option<PathBuf>) -> CliStatus {
 }
 
 fn mcp_command() -> Vec<String> {
-    let executable = std::env::current_exe()
-        .map(|path| path.to_string_lossy().into_owned())
-        .unwrap_or_else(|_| "aurora".to_owned());
-    vec![executable, "--mcp".to_owned()]
+    mcp_command_for(&std::env::current_exe().unwrap_or_else(|_| PathBuf::from("aurora")))
+}
+
+/// The server beside `aurora`, or Aurora itself where that file is missing.
+fn mcp_command_for(aurora: &Path) -> Vec<String> {
+    let server = aurora.with_file_name(format!("aurora-mcp{}", std::env::consts::EXE_SUFFIX));
+    if server.is_file() {
+        vec![server.to_string_lossy().into_owned()]
+    } else {
+        vec![aurora.to_string_lossy().into_owned(), "--mcp".to_owned()]
+    }
 }
 
 pub(crate) fn update_settings(
@@ -595,7 +602,7 @@ pub(crate) fn send(
         Backend::ClaudeCode => {
             let config = directory.join("assistant").join("aurora-mcp.json");
             let json = json!({
-                "mcpServers": { "aurora": { "type": "stdio", "command": mcp[0], "args": [&mcp[1]] } }
+                "mcpServers": { "aurora": { "type": "stdio", "command": mcp[0], "args": &mcp[1..] } }
             });
             fs::write(&config, json.to_string())
                 .map_err(|error| format!("Could not write the MCP configuration: {error}"))?;
@@ -642,7 +649,7 @@ pub(crate) fn send(
     let mut child = command
         .spawn()
         .map_err(|error| format!("Could not start {}: {error}", request.backend.label()))?;
-    // The CLI starts its own `aurora --mcp`; neither may outlive Aurora.
+    // The CLI starts its own `aurora-mcp`; neither may outlive Aurora.
     crate::child_lifetime::end_with_aurora(&child);
     let stdout = child
         .stdout
@@ -778,7 +785,14 @@ fn codex_command(
     ]);
     command.arg(workspace);
     let mcp_command = format!("mcp_servers.aurora.command={}", toml_string(&mcp[0]));
-    let mcp_args = format!("mcp_servers.aurora.args=[{}]", toml_string(&mcp[1]));
+    let mcp_args = format!(
+        "mcp_servers.aurora.args=[{}]",
+        mcp[1..]
+            .iter()
+            .map(|arg| toml_string(arg))
+            .collect::<Vec<_>>()
+            .join(",")
+    );
     for override_value in [
         mcp_command.as_str(),
         mcp_args.as_str(),
@@ -1376,6 +1390,36 @@ mod tests {
         assert!(codex.iter().any(|arg| arg == "web_search=\"disabled\""));
         assert!(system_prompt(&request, false, true).contains("search and read the web"));
         assert!(system_prompt(&request, false, false).contains("Web search is turned off"));
+    }
+
+    #[test]
+    fn the_separate_mcp_server_is_preferred_when_installed() {
+        let directory = tempfile::tempdir().unwrap();
+        let aurora = directory.path().join("aurora.exe");
+        let fallback = mcp_command_for(&aurora);
+        assert_eq!(
+            fallback,
+            [aurora.to_string_lossy().as_ref(), "--mcp"].map(str::to_owned)
+        );
+        let server = directory
+            .path()
+            .join(format!("aurora-mcp{}", std::env::consts::EXE_SUFFIX));
+        fs::write(&server, "").unwrap();
+        let separate = mcp_command_for(&aurora);
+        assert_eq!(separate, [server.to_string_lossy().into_owned()]);
+
+        let request: SendRequest = serde_json::from_value(json!({
+            "backend": "codex", "message": "hi", "today": "2026-12-29", "utcOffsetMinutes": 60
+        }))
+        .unwrap();
+        for (mcp, expected) in [
+            (fallback, "mcp_servers.aurora.args=[\"--mcp\"]"),
+            (separate, "mcp_servers.aurora.args=[]"),
+        ] {
+            let path = Path::new("x");
+            let command = codex_command(path, path, &mcp, "", false, &request);
+            assert!(command.get_args().any(|arg| arg == expected));
+        }
     }
 
     #[test]

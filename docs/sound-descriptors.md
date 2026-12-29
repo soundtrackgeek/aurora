@@ -117,7 +117,7 @@ Results are kept in Aurora's data folder as `aurora-sound-descriptors.sqlite3`,
 about 200 MB for 1.1 million tracks with the album vectors, keyed by audio hash, so identical files share
 one row and renamed folders keep their descriptors. Delete the file to rebuild it.
 Music Library's files are only read. Searches see descriptors as soon as they
-are saved, including from `aurora.exe --mcp`.
+are saved, including from `aurora-mcp.exe`.
 
 Tracks without a CLAP result (not yet analyzed, or Intel Macs, where Music
 Library cannot run CLAP) have no descriptors: `sound:` does not find them, and

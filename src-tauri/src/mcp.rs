@@ -1,6 +1,6 @@
 //! Aurora's MCP server.
 //!
-//! `aurora.exe --mcp` speaks the Model Context Protocol over stdio, so Claude
+//! `aurora-mcp.exe` (or `aurora.exe --mcp`) speaks the Model Context Protocol over stdio, so Claude
 //! Code, OpenAI Codex, Gemini CLI, Claude Desktop, and Aurora's own Assistant
 //! can ask questions about the library. It runs as a separate process from
 //! the Aurora window and never writes the catalog, the MP3 files, or Aurora's

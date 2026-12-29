@@ -24,7 +24,7 @@ export interface AssistantStatus {
   settings: AssistantSettings;
   claude: AssistantCliStatus;
   codex: AssistantCliStatus;
-  /** The command that starts Aurora's MCP server, for example `aurora.exe --mcp`. */
+  /** The command that starts Aurora's MCP server, for example `aurora-mcp.exe`. */
   mcpCommand: string[];
 }
 
@@ -67,7 +67,7 @@ const previewStatus: AssistantStatus = {
   settings: { libraryAccess: false, appControl: false, webAccess: true, backend: "claudeCode", claudePath: "", codexPath: "", claudeModel: "claude-haiku-5-5", codexModel: "gpt-6-luna" },
   claude: { path: null, source: null },
   codex: { path: null, source: null },
-  mcpCommand: ["aurora.exe", "--mcp"],
+  mcpCommand: ["aurora-mcp.exe"],
 };
 
 export async function loadAssistantStatus(): Promise<AssistantStatus> {
