@@ -1,6 +1,6 @@
 # Aurora
 
-Current version: **0.90.0**
+Current version: **0.90.1**
 
 ## Search and badges for the weekly Hot 100
 
@@ -1052,7 +1052,7 @@ npm run tauri -- build
 
 ## Releases and in-app updates
 
-Every successful push to `master` that changes the version runs the verification gate on Windows while it builds and signs the Windows NSIS setup executable in parallel. Only when both jobs pass does it create the matching SemVer tag and GitHub Release, and upload `latest.json`. The Rust caches leave out rust-cache's environment hash, so a runner image that ships a newer preinstalled Rust does not force a full rebuild; the pinned `rust-toolchain.toml` is still part of each key. The workflow can also be started manually to retry publication of the current version.
+Every successful push to `master` that changes the version runs the verification gate on Windows while it builds and signs the Windows NSIS setup executable in parallel. The build job also lists the finished installer with 7-Zip and fails if `aurora.exe` or `aurora-mcp.exe` is missing (`scripts/check-installer-programs.mjs`). Only when both jobs pass does it create the matching SemVer tag and GitHub Release, and upload `latest.json`. The Rust caches leave out rust-cache's environment hash, so a runner image that ships a newer preinstalled Rust does not force a full rebuild; the pinned `rust-toolchain.toml` is still part of each key. The workflow can also be started manually to retry publication of the current version.
 
 Before pushing a new version:
 

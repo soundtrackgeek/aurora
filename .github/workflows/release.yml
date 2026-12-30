@@ -88,6 +88,8 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: npm run tauri -- build --bundles nsis
+      - name: Verify the installer contains every program
+        run: node scripts/check-installer-programs.mjs "${{ needs.detect_version.outputs.version }}" "src-tauri/target/release/bundle"
       - run: node scripts/extract-release-notes.mjs "${{ needs.detect_version.outputs.version }}" release-notes.md
       - run: node scripts/prepare-release-assets.mjs "${{ needs.detect_version.outputs.version }}" "${{ needs.detect_version.outputs.tag }}" "${{ github.repository }}" "windows" "src-tauri/target/release/bundle" release-notes.md
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7

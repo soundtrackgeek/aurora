@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { prepareAssets } from './prepare-release-assets.mjs';
 import { mergeAssets } from './merge-release-assets.mjs';
+import { findInstaller, missingPrograms } from './check-installer-programs.mjs';
 
 function fixture(t, releasePlatforms = ['windows', 'macos']) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'release-assets-'));
@@ -126,4 +127,21 @@ test('extracts the actual current release before installer assembly', t => {
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.notes, /^Release date: \d{4}-\d{2}-\d{2}\n\n/);
   assert.doesNotMatch(result.notes, /^## /m);
+});
+
+test('finds programs missing from the installer', () => {
+  const listing = (...names) => names.map(name => `Path = ${name}\r\nSize = 1\r\n`).join('\r\n');
+  assert.deepEqual(missingPrograms(listing('$PLUGINSDIR\\System.dll', 'aurora.exe', 'aurora-mcp.exe')), []);
+  assert.deepEqual(missingPrograms(listing('aurora.exe')), ['aurora-mcp.exe']);
+  assert.deepEqual(missingPrograms(listing('aurora.exe', '$PLUGINSDIR\\aurora-mcp.exe')), ['aurora-mcp.exe']);
+  assert.deepEqual(missingPrograms(''), ['aurora.exe', 'aurora-mcp.exe']);
+});
+
+test('picks the installer for the released version', t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'installer-check-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  fs.mkdirSync(path.join(root, 'nsis'));
+  for (const name of ['Aurora_1.2.2_x64-setup.exe', 'Aurora_1.2.3_x64-setup.exe', 'Aurora_1.2.3_x64-setup.exe.sig']) fs.writeFileSync(path.join(root, 'nsis', name), '');
+  assert.equal(path.basename(findInstaller(root, '1.2.3')), 'Aurora_1.2.3_x64-setup.exe');
+  assert.throws(() => findInstaller(root, '1.2.4'), /found 0/);
 });

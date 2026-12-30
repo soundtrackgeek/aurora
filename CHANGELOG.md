@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.90.1] - 2026-12-30
+
+### Changed
+
+- The release workflow now checks that the finished Windows installer contains both `aurora.exe` and `aurora-mcp.exe`, and publishes nothing if one is missing. Aurora falls back to `aurora.exe --mcp` without the separate program, so a missing file would otherwise go unnoticed.
+
 ## [0.90.0] - 2026-12-29
 
 ### Added
