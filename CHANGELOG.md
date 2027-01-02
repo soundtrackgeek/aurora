@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.90.2] - 2027-01-02
+
+### Changed
+
+- The list of folders waiting for Music Library shows the reason Music Library 0.239.2 or later gives for refusing an album, names the track, and suggests a fix that fits it. It used to suggest checking Album Artist even when the cause was something else, such as a track's length.
+
 ## [0.90.1] - 2026-12-30
 
 ### Changed

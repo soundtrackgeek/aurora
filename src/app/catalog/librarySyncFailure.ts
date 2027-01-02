@@ -88,6 +88,24 @@ export function describeLibrarySyncFailure(
     };
   }
   if (/requires reviewed reconciliation/i.test(message)) {
+    // Music Library 0.239.2 and later say what they could not apply.
+    const detail = /\bReason: (.+)\. The file edits are retained/i.exec(message)?.[1];
+    if (detail) {
+      const track = /^"([^"]+)" (.+)$/.exec(detail);
+      const sharedTags = /do not all have the same (.+)$/.exec(detail);
+      const missingTag = /has no (Album|Album Artist) tag$/.exec(detail);
+      return {
+        reason: track
+          ? `Music Library cannot apply this change on its own: a track ${track[2]}.`
+          : `Music Library cannot apply this change on its own: ${detail}.`,
+        fix: sharedTags
+          ? `Give every track the same ${sharedTags[1]}.`
+          : missingTag
+            ? `Add the ${missingTag[1]} tag to the track.`
+            : "Run a reviewed import of this folder in Music Library.",
+        ...(track && { file: track[1] }),
+      };
+    }
     return {
       reason: "Music Library cannot apply this change on its own.",
       fix: "Make sure Album Artist is the same on every track. If it already is, run a reviewed import of this folder in Music Library.",

@@ -44,6 +44,23 @@ describe("describeLibrarySyncFailure", () => {
     expect(failure.file).toBeUndefined();
   });
 
+  it("shows the reason Music Library gives for a reviewed-reconciliation block", () => {
+    const describeReason = (reason: string) => describeLibrarySyncFailure(
+      String.raw`Music Library could not complete syncExistingFolders: Could not sync \\?\D:\Music\A: Aurora background sync requires reviewed reconciliation: the selected album could not be safely updated with an album-sized metadata sync. Reason: ${reason}. The file edits are retained; review a Music Library import before retrying catalog sync (importFailed)`,
+      String.raw`D:\Music\A`,
+    );
+    const length = describeReason('"03 - Mr. X - Own.mp3" has a different length than in the catalog (187 seconds instead of 204 seconds)');
+    expect(length.reason).toBe("Music Library cannot apply this change on its own: a track has a different length than in the catalog (187 seconds instead of 204 seconds).");
+    expect(length.file).toBe("03 - Mr. X - Own.mp3");
+    expect(length.fix).toMatch(/reviewed import/);
+    expect(length.fix).not.toMatch(/Album Artist/);
+
+    const mixed = describeReason("the tracks do not all have the same Year and Publisher");
+    expect(mixed.fix).toBe("Give every track the same Year and Publisher.");
+    expect(mixed.file).toBeUndefined();
+    expect(describeReason('"01.mp3" has no Album Artist tag').fix).toBe("Add the Album Artist tag to the track.");
+  });
+
   it("names tracks missing from the folder instead of guessing at Album Artist", () => {
     const error = "Music Library could not complete syncExistingFolders: Could not sync D:\\Music\\Voices Carry: Aurora background sync requires reviewed reconciliation (importFailed)";
     const one = describeLibrarySyncFailure(error, "D:\\Music\\Voices Carry", ["Are You Serious?"]);

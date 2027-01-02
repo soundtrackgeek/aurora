@@ -1,6 +1,8 @@
 # Aurora
 
-Current version: **0.90.1**
+Current version: **0.90.2**
+
+Aurora **0.90.2** shows why Music Library could not apply an album's tag edits, such as a track whose length differs from the catalog, instead of always suggesting Album Artist. This needs Music Library 0.239.2 or later, which also applies edits on variable-bitrate MP3s without a length header that used to wait forever.
 
 ## Search and badges for the weekly Hot 100
 
